@@ -1,6 +1,7 @@
 package rendezvous
 
 import (
+	"encoding/hex"
 	"strings"
 	"testing"
 
@@ -113,4 +114,45 @@ func TestNormalizeTopicTruncation(t *testing.T) {
 	if _, ok := TopicInfoHash(long); !ok {
 		t.Error("truncated-but-nonempty topic reported not-ok")
 	}
+}
+
+// TestGoldenVectors pins the frozen rendezvous derivations byte-for-byte, the
+// same discipline as the ltepwire/dhtschema golden vectors. These are the wire
+// contract an independent implementation must reproduce (docs/12 §Rendezvous
+// infohashes); a derivation change that drifts from these breaks every peer
+// that already joined. The community vector in particular pins the shipped
+// HMAC convention (key=secret, msg=salt) — the asymmetry docs/12 now spells out.
+func TestGoldenVectors(t *testing.T) {
+	cases := []struct {
+		name string
+		got  metainfo.Hash
+		want string
+	}{
+		{"global", GlobalInfoHash(), "3677e901f845c2681674c80deb97a61875c37021"},
+		{"topic-linux", mustTopic(t, "linux"), "a1baf9cd73fdc63247b4c86b8f39e2b4fe1eceec"},
+		{"community-team-alpha", mustCommunity(t, "team-alpha"), "6d730a97beee3cf2bdbffa692a2a3c87a2b018e8"},
+	}
+	for _, tc := range cases {
+		if got := hex.EncodeToString(tc.got[:]); got != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
+func mustTopic(t *testing.T, topic string) metainfo.Hash {
+	t.Helper()
+	h, ok := TopicInfoHash(topic)
+	if !ok {
+		t.Fatalf("topic %q not usable", topic)
+	}
+	return h
+}
+
+func mustCommunity(t *testing.T, secret string) metainfo.Hash {
+	t.Helper()
+	h, ok := CommunityInfoHash(secret)
+	if !ok {
+		t.Fatalf("community %q not usable", secret)
+	}
+	return h
 }

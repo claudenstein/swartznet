@@ -203,6 +203,27 @@ func TestAddUsageErrors(t *testing.T) {
 	}
 }
 
+// TestAddAcceptsFlagsAfterTarget pins the flag-ordering fix: the target may
+// appear BEFORE the flags (`add <target> --flag`), exactly the ordering the
+// help text shows. Before the fix, Go's flag package stopped at the positional
+// and the trailing flags were dropped, producing a usage error.
+func TestAddAcceptsFlagsAfterTarget(t *testing.T) {
+	var stdout, stderr syncBuffer
+	// A missing .torrent path proves the target was parsed AND the run
+	// proceeded past flag parsing — the failure is the engine's, not the
+	// usage error. With the old fs.Parse the trailing --no-dht would have
+	// been left unparsed and the command would exit exitUsage instead.
+	code := addWithContext(context.Background(),
+		append([]string{filepath.Join(t.TempDir(), "missing.torrent")}, addArgs(t)[0:]...),
+		strings.NewReader(""), &stdout, &stderr)
+	if code != exitRuntime {
+		t.Fatalf("flags-after-target: exit = %d, want %d; stderr=%q", code, exitRuntime, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "engine: read .torrent:") {
+		t.Fatalf("flags-after-target: expected engine read error, got %q", stderr.String())
+	}
+}
+
 func TestAddUnsafeGate(t *testing.T) {
 	t.Setenv("SWARTZNET_UNSAFE", "")
 	var stdout, stderr syncBuffer

@@ -7,6 +7,81 @@ format follows [Keep a Changelog][kac]; the project follows
 [kac]: https://keepachangelog.com/en/1.1.0/
 [semver]: https://semver.org/spec/v2.0.0.html
 
+## Unreleased
+
+### Fixed — whole-codebase review pass: content adoption, queue starvation, and a batch of hardening fixes (2026-12-17)
+
+A full codebase review (engine, the three search layers, companion,
+rendezvous, daemon, HTTP API, CLI, GUI, identity/trust/reputation) plus an
+end-to-end run of the shipped binaries surfaced one user-facing malfunction
+and a set of important latent bugs. All are fixed with regression tests; the
+tree is `gofmt`/`go vet` clean, `go mod tidy`-stable, and race-clean.
+
+- **Re-adding a `.torrent` whose content you already have now seeds in place
+  instead of sitting at 0% forever.** The plain `.torrent` add path handed the
+  metainfo to anacrolix with its default storage layout (`<DataDir>/<name>/…`)
+  and never rehashed existing data, so a user who already held the content
+  under `DataDir` (a seed-in-place session, a moved library, a large pre-seeded
+  dump) saw `0%` indefinitely and — because the session row carried no
+  `data_path` — never seeded after a restart either. `AddTorrentBytes` now runs
+  a **conservative, side-effect-free adoption probe** before the first add: it
+  checks `<DataDir>/<torrent-name>` for the torrent's *exact* file list (every
+  file present at its exact length, no extra files, and the first piece
+  re-hashed against the torrent's piece hash) and, on a match, seeds in place
+  and persists `data_path`/`content_name`. Any doubt — partial/stale layout,
+  same-name-but-different-content, a v2-hybrid torrent, a probe timeout — falls
+  through to the normal download path. Content is never moved or rewritten.
+- **Rendezvous swarms and in-flight companion fetches no longer consume
+  download-queue slots.** `isActive` counted any metadata-less handle as active,
+  so each joined rendezvous swarm (default-on when the DHT is up) permanently
+  ate a slot against `max_active_downloads` — silently starving real downloads
+  with the cap looking "full" and no visible cause (rendezvous is hidden from
+  the torrent list). Companion handles are excluded too: the fetcher owns their
+  download lifecycle, and routing them through the queue manager raced the
+  fetcher's `DownloadAll` (a full cap would `DisallowDataDownload` + zero the
+  priorities mid-fetch).
+- **`sn_search` peer state survives a shared-peer disconnect.** The peer
+  tracker was keyed by remote address with a single slot, so two torrents
+  downloading from the same peer (routine) shared one entry — closing EITHER
+  connection wiped sn_search support, rate-limit, and ban accounting for the
+  peer still connected on the other. The tracker is now ref-counted per address
+  and only the final teardown clears the swarmsearch state.
+- **Inbound `sn_search` result frames are bounded.** The decode side now matches
+  the documented responder cap (docs/06): a frame over `MaxResultBytes` is
+  rejected before deep decode, and the hit / per-hit match lists are truncated
+  to `MaxResultHits` / `MaxMatchesPerHit`. Previously a single multi-megabyte
+  `msg_type=1` frame forced unbounded decode + merge work on the local index.
+- **Layer-D publisher no longer drops a task on queue overflow.** `Submit` used
+  to drop with a warning when the 64-deep queue was full, and the "the next
+  refresh tick will recover it" comment was false — a dropped task never reached
+  the manifest, so the refresh tick (which only re-announces manifest entries)
+  could never pick it up. Overflow tasks are now published synchronously, so a
+  publish burst (e.g. a session restore) cannot make a torrent permanently
+  undiscoverable under its keywords.
+- **The node identity survives on Windows.** The load gate demanded exactly
+  `0600` permission bits, but Windows has no Unix mode bits (`os.Stat` reports
+  `0666`, `os.Chmod` cannot set `0600`), so the shipped `windows-amd64` build
+  rejected its own key file on the second run and silently lost the publisher
+  pubkey, Layer-D publishing, and signing. The exact-mode gate is now Unix-only;
+  Windows enforces "not read-only" instead. The identity tests no longer reference
+  `syscall.Umask` unconditionally (the package's tests now compile on Windows).
+- **CLI flags are accepted in any position.** `add`, `search`, `index`, and
+  `trust remove` used Go's raw `flag.Parse`, which stops at the first positional
+  — so `swartznet add <target> --flag` (the ordering the help text shows) and
+  `swartznet search ubuntu --json` silently dropped the flag (and folded it into
+  the query). A shared two-pass parser now splits positionals from flags in any
+  order, including `--name value`, `--name=value`, negative numeric values, and
+  an explicit `--` terminator.
+- **`swartznet status` shows per-keyword publisher state.** `GET /status`
+  carries only the Layer-D totals (the per-keyword list is reserved for
+  `GET /publish`), so the CLI's per-keyword branch was dead code and a node with
+  published keywords still read "(no keywords published yet)". `status` now
+  best-effort fetches `/publish` and merges it in.
+- **Docs:** `docs/12` now states the community rendezvous derivation exactly as
+  shipped (`HMAC-SHA1(key=secret, msg="swartznet:rv:1")` — HMAC is not
+  symmetric) and pins golden vectors for the global/topic/community infohashes,
+  matching the ltepwire/dhtschema golden-vector discipline.
+
 ## Capable-peer discovery — rendezvous + `sn_peers` PEX (2026-07-20)
 
 SwartzNet nodes can now **find each other** instead of only meeting by chance in

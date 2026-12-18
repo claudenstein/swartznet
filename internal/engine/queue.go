@@ -31,8 +31,18 @@ func (e *Engine) SetMaxActiveDownloads(n int) {
 // non-None file priority AND is not paused AND is not queued AND is not
 // complete. Metadata-only torrents count as active (they consume download
 // attention); seeding torrents never occupy a slot.
+//
+// Rendezvous meeting-point swarms and companion bookkeeping torrents NEVER
+// occupy a slot: a rendezvous handle is metadata-less by construction (it
+// exists only so sn_search peers handshake) and would otherwise count as
+// "active" forever, silently starving real downloads against the cap; a
+// companion fetch owns its own download lifecycle (the fetcher calls
+// DownloadAll), so it must not be queue-managed either.
 func (h *Handle) isActive() bool {
 	if h.isPaused() || h.isQueued() {
+		return false
+	}
+	if h.isRendezvous() || h.isCompanion() {
 		return false
 	}
 	info := h.T.Info()

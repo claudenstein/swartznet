@@ -21,14 +21,18 @@ func cmdIndex(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	apiAddr := fs.String("api-addr", "localhost:7654", "address of the running swartznet HTTP API")
 	asJSON := fs.Bool("json", false, "emit JSON instead of text")
-	if err := fs.Parse(args); err != nil {
+	// Positional-tolerant parse: `index <ih> on --json` and `index --json <ih> on`
+	// behave identically (raw fs.Parse would stop at the first positional and
+	// drop a trailing flag).
+	pos, err := parseFlagsAllowingLeadingPositionals(fs, args)
+	if err != nil {
 		return parseErrExit(err)
 	}
-	switch fs.NArg() {
+	switch len(pos) {
 	case 0:
 		return indexStats(*apiAddr, *asJSON, stdout, stderr)
 	case 2:
-		return indexToggle(*apiAddr, fs.Arg(0), fs.Arg(1), stdout, stderr)
+		return indexToggle(*apiAddr, pos[0], pos[1], stdout, stderr)
 	default:
 		fmt.Fprintln(stderr, "usage: swartznet index                    # show index stats")
 		fmt.Fprintln(stderr, "       swartznet index <infohash> on|off  # toggle per-torrent indexing")

@@ -115,6 +115,20 @@ func (e *Engine) AddTorrentBytes(raw []byte) (*Handle, error) {
 		return nil, err
 	}
 	signedBy := e.verifyTorrentSignature(raw, ihHex)
+
+	// Conservative content adoption: when the user already holds this
+	// torrent's content at <DataDir>/<name> (exact file list, exact lengths,
+	// first-piece hash match), seed in place instead of re-downloading into
+	// the default layout. The probe is side-effect-free and fails closed to
+	// the normal path on any doubt. It must run BEFORE the first add —
+	// anacrolix caches a torrent by infohash, so the storage layout can only
+	// be chosen up front.
+	if info, err := mi.UnmarshalInfo(); err == nil {
+		if root := e.probeAdoption(&info, ihHex); root != "" {
+			return e.addSeedSpec(mi, raw, "file", root, signedBy)
+		}
+	}
+
 	e.mu.Lock()
 	if e.closed {
 		e.mu.Unlock()

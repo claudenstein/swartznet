@@ -34,14 +34,20 @@ func cmdSearch(args []string, stdout, stderr io.Writer) int {
 	dht := fs.Bool("dht", false, "also query the DHT keyword index (Layer D)")
 	swarmTimeout := fs.Int("swarm-timeout-ms", 2000, "Layer-S timeout")
 	dhtTimeout := fs.Int("dht-timeout-ms", 5000, "Layer-D timeout")
-	if err := fs.Parse(args); err != nil {
+	// The query is a free-form run of words that may be interleaved with flags
+	// (`search ubuntu notes --json`), so route through the same
+	// positional-tolerant parser the sibling commands use: raw fs.Parse stops
+	// at the first non-flag arg and would silently fold a trailing --json into
+	// the query text.
+	pos, err := parseFlagsAllowingLeadingPositionals(fs, args)
+	if err != nil {
 		return parseErrExit(err)
 	}
-	if fs.NArg() == 0 {
+	if len(pos) == 0 {
 		fmt.Fprintln(stderr, "usage: swartznet search [--limit N] [--json] [--swarm] [--dht] <query...>")
 		return exitUsage
 	}
-	query := strings.Join(fs.Args(), " ")
+	query := strings.Join(pos, " ")
 
 	// --signed-by/--swarm/--dht require the shared JSON shape, so they route
 	// through the daemon API.

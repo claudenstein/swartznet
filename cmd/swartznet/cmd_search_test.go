@@ -184,3 +184,28 @@ func TestIndexStatsRendered(t *testing.T) {
 		}
 	}
 }
+
+// TestSearchAcceptsFlagsAfterQuery pins the serving-#2 fix: a flag placed after
+// the free-form query (`search ubuntu notes --json`) must be parsed as a flag,
+// not folded into the query text. Raw fs.Parse stops at the first non-flag arg,
+// so before the fix `--json` became part of the searched string and the output
+// mode stayed text. The positional-tolerant parser returns the query words and
+// applies the flag regardless of order.
+func TestSearchAcceptsFlagsAfterQuery(t *testing.T) {
+	t.Parallel()
+	idxDir := filepath.Join(t.TempDir(), "idx")
+	var stdout, stderr bytes.Buffer
+	// A query word FIRST, --json LAST. Before the fix this searched for the
+	// literal string "ubuntu --json" and emitted TEXT; with the fix it
+	// emits the JSON envelope.
+	if code := cmdSearch([]string{"--index-dir", idxDir, "ubuntu", "--json"}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatalf("--json after the query was not honored (output is not JSON):\n%s", stdout.String())
+	}
+	if _, ok := got["local"]; !ok {
+		t.Errorf("JSON envelope missing 'local': %s", stdout.String())
+	}
+}

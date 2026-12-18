@@ -268,8 +268,14 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*Engine, err
 		})
 	tc.Callbacks.PeerConnClosed = func(pc *torrent.PeerConn) {
 		addr := pc.RemoteAddr.String()
-		swarm.OnPeerClosed(addr)
-		peers.remove(addr)
+		// Ref-counted: two torrents can share one peer address. Only the LAST
+		// live conn for an address tears down the swarmsearch peer state —
+		// otherwise closing one torrent's conn would wipe sn_search support,
+		// rate-limit, and ban accounting for the peer still connected on the
+		// other torrent.
+		if peers.remove(addr) {
+			swarm.OnPeerClosed(addr)
+		}
 	}
 
 	cl, err := torrent.NewClient(tc)

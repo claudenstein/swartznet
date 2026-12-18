@@ -33,13 +33,29 @@ version migrates the whole network to a fresh set of swarms in lockstep.
 |-----------|------------------------------------------------------|---------|
 | Global    | `SHA1("swartznet:rv:1:global")`                      | one public swarm every node may join — broad discovery |
 | Topic     | `SHA1("swartznet:rv:1:t:" + normalize(topic))`       | one swarm per topic — nodes into the same content meet; no single global list |
-| Community | `HMAC-SHA1(secret, "swartznet:rv:1")`                | a private swarm only holders of `secret` can compute — closed groups meet without public enumeration |
+| Community | `HMAC-SHA1(key=secret, msg="swartznet:rv:1")`        | a private swarm only holders of `secret` can compute — closed groups meet without public enumeration |
 
 `normalize(topic)` lowercases, collapses whitespace runs to single spaces, trims
 the ends, and truncates to 128 bytes on a rune boundary, so trivially different
 spellings map to the same swarm. Topics are **explicit opt-in configuration**;
 they are NEVER auto-derived from the local index, which would publish the node's
 library topics to a public swarm.
+
+The community derivation is `HMAC-SHA1` with the **shared secret as the HMAC
+key** and the frozen salt string `"swartznet:rv:1"` as the **message** — the
+convention the reference implementation ships and that the golden vectors below
+pin. (HMAC is not symmetric: `HMAC(key=secret, msg=salt)` ≠
+`HMAC(key=salt, msg=secret)`. An implementation that swaps the two computes a
+different swarm and its members never meet.)
+
+**Golden vectors** (frozen wire contract — an independent implementation MUST
+reproduce these byte-for-byte):
+
+| Input | Derived infohash (hex) |
+|-------|------------------------|
+| global | `3677e901f845c2681674c80deb97a61875c37021` |
+| topic `"linux"` | `a1baf9cd73fdc63247b4c86b8f39e2b4fe1eceec` |
+| community secret `"team-alpha"` | `6d730a97beee3cf2bdbffa692a2a3c87a2b018e8` |
 
 ### Joining a swarm
 

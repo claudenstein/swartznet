@@ -37,6 +37,26 @@ const MaxEndorsedPerAnnounce = 10
 // wire-bloat vector (§6 defect c).
 const MaxHitNameBytes = 60
 
+// Result-frame decode caps. The OUTBOUND side already caps a response at 100
+// hits (docs/06 §Security), but the INBOUND side decoded whatever a peer sent:
+// a single multi-megabyte msg_type=1 frame with thousands of hits (each hit
+// also carrying unbounded `matches`) forced a full decode + merge on OUR side
+// — a per-frame amplification paid on the local index. These caps make the
+// decode side match the documented responder cap: decode truncates rather than
+// fails, so a slightly-over-cap but otherwise valid frame still works and wire
+// compatibility is untouched.
+const (
+	// MaxResultHits bounds the hit list a decoded result carries (the
+	// documented responder cap).
+	MaxResultHits = 100
+	// MaxMatchesPerHit bounds the file-match list of one decoded hit.
+	MaxMatchesPerHit = 16
+	// MaxResultBytes bounds one decoded result frame. 100 hits × bounded
+	// fields is far under this; a legitimate frame never approaches it, while a
+	// hostile multi-megabyte frame is rejected before any deep decode.
+	MaxResultBytes = 256 * 1024
+)
+
 // Message-type discriminators. FROZEN and append-only — never renumber. 0–3 are
 // built here; 4–8 are reserved for the RIBLT sync slice.
 const (
@@ -252,14 +272,30 @@ func DecodeQuery(payload []byte) (Query, error) {
 	return q, nil
 }
 
-// DecodeResult unmarshals and re-asserts msg_type == result.
+// DecodeResult unmarshals and re-asserts msg_type == result. The decode side
+// is bounded to match the documented responder cap (docs/06 §Security): a frame
+// larger than MaxResultBytes is rejected before any deep decode, and the hit /
+// per-hit match lists are truncated to MaxResultHits / MaxMatchesPerHit rather
+// than decoded whole — a hostile oversized result must not force unbounded
+// decode + merge work on the receiver.
 func DecodeResult(payload []byte) (Result, error) {
+	if len(payload) > MaxResultBytes {
+		return Result{}, fmt.Errorf("ltepwire: result frame too large (%d > %d)", len(payload), MaxResultBytes)
+	}
 	var r Result
 	if err := decodeBounded(payload, &r); err != nil {
 		return Result{}, err
 	}
 	if r.MsgType != MsgTypeResult {
 		return Result{}, fmt.Errorf("ltepwire: not a result, msg_type=%d", r.MsgType)
+	}
+	if len(r.Hits) > MaxResultHits {
+		r.Hits = r.Hits[:MaxResultHits]
+	}
+	for i := range r.Hits {
+		if m := len(r.Hits[i].Matches); m > MaxMatchesPerHit {
+			r.Hits[i].Matches = r.Hits[i].Matches[:MaxMatchesPerHit]
+		}
 	}
 	return r, nil
 }

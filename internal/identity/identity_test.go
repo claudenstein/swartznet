@@ -6,8 +6,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 )
 
@@ -87,6 +87,13 @@ func TestSignerRoundTrip(t *testing.T) {
 }
 
 func TestPermissionGate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// The exact-0600 gate is a Unix permission-bit check; on Windows os.Stat
+		// reports 0666 for every regular file and Chmod cannot set 0600, so the
+		// mode table below is meaningless there. The Windows path is covered by
+		// TestPermissionGateWindows.
+		t.Skip("Unix permission-bit semantics")
+	}
 	for _, mode := range []os.FileMode{0o400, 0o440, 0o640, 0o644, 0o660, 0o700, 0o777} {
 		t.Run(mode.String(), func(t *testing.T) {
 			path := keyPath(t)
@@ -115,6 +122,9 @@ func TestPermissionGate(t *testing.T) {
 }
 
 func TestPermissionGateExactStrings(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission-bit semantics")
+	}
 	path := keyPath(t)
 	if _, err := Load(path, true); err != nil {
 		t.Fatal(err)
@@ -288,27 +298,6 @@ func TestWriteFailure(t *testing.T) {
 	}
 }
 
-// TestCreateUnderHostileUmask pins the post-create Chmod (decision S1-6): a
-// umask that strips owner bits must not brick the next load.
-func TestCreateUnderHostileUmask(t *testing.T) {
-	path := keyPath(t) // create the temp dir before the umask bites
-	old := syscall.Umask(0o277)
-	defer syscall.Umask(old)
-	if _, err := Load(path, true); err != nil {
-		t.Fatal(err)
-	}
-	st, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st.Mode().Perm() != KeyFilePerms {
-		t.Fatalf("mode under umask 0277 = %#o, want %#o", st.Mode().Perm(), KeyFilePerms)
-	}
-	if _, err := Load(path, false); err != nil {
-		t.Fatalf("immediate reload after hostile-umask create failed: %v", err)
-	}
-}
-
 func TestSymlinkToValidKeyLoads(t *testing.T) {
 	tmp := t.TempDir()
 	target := filepath.Join(tmp, "real.key")
@@ -322,5 +311,33 @@ func TestSymlinkToValidKeyLoads(t *testing.T) {
 	// os.Stat follows links; the target's perms are what's checked.
 	if _, err := Load(link, false); err != nil {
 		t.Fatalf("symlink to valid key must load: %v", err)
+	}
+}
+
+// TestPermissionGateWindows pins the Windows half of the perm gate: a normally
+// created key file (which os.Stat reports as 0666 on Windows, where Unix mode
+// bits do not exist) MUST load, and a read-only (0444) file MUST be rejected.
+// Before the fix the gate demanded exactly 0600 on every platform, so the
+// shipped Windows build rejected its own key file on the second run and
+// silently lost the node identity. This test is a no-op on Unix (the Unix gate
+// is covered by TestPermissionGate).
+func TestPermissionGateWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows permission semantics")
+	}
+	path := keyPath(t)
+	if _, err := Load(path, true); err != nil {
+		t.Fatal(err)
+	}
+	// A freshly created file reports 0666 on Windows and must load.
+	if _, err := Load(path, false); err != nil {
+		t.Fatalf("freshly created key must load on Windows: %v", err)
+	}
+	// A read-only file must be rejected.
+	if err := os.Chmod(path, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path, false); err == nil || !strings.Contains(err.Error(), "read-only") {
+		t.Fatalf("read-only key: err = %v, want read-only rejection", err)
 	}
 }

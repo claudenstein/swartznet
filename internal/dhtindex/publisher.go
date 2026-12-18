@@ -113,9 +113,18 @@ func (p *Publisher) Stop() {
 	}
 }
 
-// Submit enqueues a torrent for publication. Non-blocking; a full queue drops
-// the task with a warning (the next refresh tick will still pick it up if it
-// reached the manifest).
+// Submit enqueues a torrent for publication. Non-blocking under normal load.
+//
+// When the task queue is FULL the task is NOT dropped: the worker would never
+// see it, it would never reach the manifest, and the refresh tick (which only
+// re-announces manifest entries) could never recover it — the torrent would sit
+// undiscoverable under its keywords until re-added. Instead Submit publishes
+// the task SYNCHRONOUSLY on the caller's goroutine (best-effort DHT put). This
+// keeps the manifest — and therefore the refresh-tick recovery path — intact
+// even under a publish burst (e.g. a session restore indexing thousands of
+// torrents). A synchronous publish that also errors is logged and dropped: that
+// is strictly no worse than the old unconditional drop, and the burst case is
+// exactly when the queue is most likely to be full.
 func (p *Publisher) Submit(task PublishTask) {
 	if p == nil {
 		return
@@ -123,7 +132,10 @@ func (p *Publisher) Submit(task PublishTask) {
 	select {
 	case p.tasks <- task:
 	default:
-		p.log.Warn("dhtindex.publisher.queue_full", "infohash", task.InfoHash, "name", task.Name)
+		p.log.Warn("dhtindex.publisher.queue_full_publishing_inline", "infohash", task.InfoHash, "name", task.Name)
+		ctx, cancel := context.WithTimeout(context.Background(), p.opts.PutTimeout)
+		defer cancel()
+		p.handleTask(ctx, task)
 	}
 }
 

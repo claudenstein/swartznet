@@ -117,6 +117,16 @@ func (h *Handle) isRendezvous() bool {
 	return h.rendezvous
 }
 
+// isCompanion reports whether this handle is a companion-index bookkeeping
+// torrent (added via addCompanionInfoHash / FetchCompanionTorrent). The fetcher
+// owns its download lifecycle, so companion handles are excluded from queue
+// accounting and from autoDownload's activation path.
+func (h *Handle) isCompanion() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.companion
+}
+
 func (h *Handle) getQueueOrder() int64 {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -253,6 +263,14 @@ func (e *Engine) autoDownload(h *Handle) {
 	case <-e.bgCtx.Done():
 		return
 	case <-h.removed:
+		return
+	}
+	// A companion fetch owns its own download lifecycle: FetchCompanionTorrent
+	// calls DownloadAll and polls completion itself. Running it through the
+	// queue manager here would race that — when the cap is full, queueOrActivate
+	// would DisallowDataDownload + zero the file priorities and cancel the piece
+	// requests the fetcher just made, stalling the fetch until its timeout.
+	if h.isCompanion() {
 		return
 	}
 	e.mu.Lock()

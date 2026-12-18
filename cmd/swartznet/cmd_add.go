@@ -47,14 +47,18 @@ func addWithContext(ctx context.Context, args []string, stdin io.Reader, stdout,
 	fs.Var(&rvCommunities, "rendezvous-community", "join a PRIVATE rendezvous swarm derived from a shared secret, so only secret-holders meet (repeat for multiple; the secret is never sent on the wire)")
 	dhtInsecure := fs.Bool("dht-insecure", false, "disable BEP-42 node-ID security (TESTING ONLY; needed for private DHTs)")
 	regtest := fs.Bool("regtest", false, "accelerated companion/Layer-D publisher timings (TESTING ONLY — never run against mainnet)")
-	if err := fs.Parse(args); err != nil {
+	// Positional target may appear before OR after the flags (see
+	// parseFlagsAllowingLeadingPositionals); `add <target> --flag` is exactly
+	// the ordering the help text shows.
+	pos, err := parseFlagsAllowingLeadingPositionals(fs, args)
+	if err != nil {
 		return parseErrExit(err)
 	}
-	if fs.NArg() != 1 {
+	if len(pos) != 1 {
 		fmt.Fprintln(stderr, "usage: swartznet add <magnet | path.torrent | infohash | ->")
 		return exitUsage
 	}
-	target := fs.Arg(0)
+	target := pos[0]
 
 	if *dhtInsecure && !config.UnsafeAuthorized(false) {
 		fmt.Fprintln(stderr, "swartznet: --dht-insecure disables BEP-42 node-ID security and is testing-only (set SWARTZNET_UNSAFE=1 to enable)")

@@ -574,3 +574,70 @@ func TestSampleInfohashesNilGuards(t *testing.T) {
 		t.Error("nil server must error")
 	}
 }
+
+// TestPublisherQueueFullStillPublishes pins the S3 fix: when the task queue is
+// full, Submit must NOT silently drop the task. The old behavior dropped it
+// with a warning and a comment claiming "the next refresh tick will still pick
+// it up if it reached the manifest" — but a dropped task never reached the
+// manifest, so the refresh tick could never recover it and the torrent stayed
+// undiscoverable under its keywords. The fix publishes the overflow task
+// synchronously, so its keywords land in the manifest regardless of queue
+// pressure.
+func TestPublisherQueueFullStillPublishes(t *testing.T) {
+	t.Parallel()
+	_, pub := genKey(t)
+	put := newCountingPutter(pub)
+	m, _ := LoadOrCreateManifest("")
+	backend := NewLegacyKeyword(put, NewSharedMemoryStore().Getter(), m, PublisherOptions{}, discardLog())
+
+	// QueueSize 1: the worker holds the one slot; the next Submit overflows.
+	opts := PublisherOptions{RefreshInterval: time.Hour, QueueSize: 1}
+	p := NewPublisher(backend, opts, discardLog())
+	p.Start()
+	defer p.Stop()
+
+	// Flood the queue with filler tasks (the worker may or may not drain some;
+	// the overflow Submit below must publish regardless).
+	filler := PublishTask{InfoHash: bytes.Repeat([]byte{9}, 20), Name: "filler alpha", Seeders: 1}
+	for i := 0; i < opts.QueueSize+8; i++ {
+		p.Submit(filler)
+	}
+
+	// The overflow task: a distinct name whose keywords must reach the manifest.
+	overflow := PublishTask{InfoHash: bytes.Repeat([]byte{7}, 20), Name: "overflow zebra", Seeders: 2}
+	p.Submit(overflow)
+
+	want := token.Tokenize("overflow zebra")
+	if len(want) == 0 {
+		t.Fatal("fixture produced no keywords")
+	}
+	wantSet := map[string]bool{}
+	for _, w := range want {
+		wantSet[w] = true
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		got := m.Keywords()
+		all := true
+		for _, w := range want {
+			if !containsString(got, w) {
+				all = false
+				break
+			}
+		}
+		if all {
+			return // overflow published despite the full queue
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("overflow keywords %v never reached the manifest under queue pressure (got %v)", want, m.Keywords())
+}
+
+func containsString(xs []string, s string) bool {
+	for _, x := range xs {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}

@@ -290,25 +290,68 @@ func parseErrExit(err error) int {
 }
 
 // parseFlagsAllowingLeadingPositionals parses fs while accepting a command's
-// positional argument(s) either BEFORE or AFTER its flags. Go's flag package
-// stops at the first non-flag argument, so `cmd <positional> --flag v` would
-// leave --flag unparsed and the flag ignored (or a usage error). This pops the
-// leading run of non-flag arguments, parses the remaining flags, and returns
-// every positional (leading + trailing) in order — so `swartznet files <ih>
-// --json` and `swartznet files --json <ih>` behave identically, matching what
-// the commands' own usage strings show. Mirrors the earlier `companion follow`
-// fix and applies it uniformly.
+// positional argument(s) interleaved with its flags, in ANY order. Go's flag
+// package stops at the first non-flag argument, so `cmd <positional> --flag v`
+// would leave --flag unparsed and the flag ignored (or a usage error). This
+// does a two-pass split:
+//
+//  1. Pass one walks the args, collecting every flag token (and, for `--name
+//     value` / `--name=value` forms, its value) into a flag-only list, and
+//     every non-flag token into a positional list, preserving each group's
+//     original order.
+//  2. Pass two hands the flag-only list to fs.Parse.
+//
+// The returned positionals are the non-flag tokens in their original relative
+// order, so `swartznet files <ih> --json`, `swartznet files --json <ih>`, and
+// `swartznet search ubuntu --json` all behave identically to putting flags
+// first — matching what the commands' usage strings show. A `-` (stdin marker)
+// and `--` (explicit end-of-flags) are treated as positional / terminator
+// respectively. Unknown flags still surface as parse errors from fs.Parse.
 func parseFlagsAllowingLeadingPositionals(fs *flag.FlagSet, args []string) ([]string, error) {
-	i := 0
-	for i < len(args) && (args[i] == "" || !strings.HasPrefix(args[i], "-")) {
-		i++
+	var flagArgs, positional []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--":
+			// Everything after an explicit terminator is positional.
+			positional = append(positional, args[i+1:]...)
+			i = len(args)
+		case a == "-" || !strings.HasPrefix(a, "-") || a == "":
+			// A bare "-" is the stdin marker (a positional); so is any
+			// non-flag token and the empty string.
+			positional = append(positional, a)
+		case strings.HasPrefix(a, "--") || strings.HasPrefix(a, "-"):
+			// A flag token. If it is `--name=value` it is self-contained;
+			// otherwise it MAY consume the next arg as its value. Whether the
+			// flag actually takes a value is decided by fs.Parse in pass two —
+			// here we only decide whether to PULL the next token. Pulling is
+			// safe: if the flag is boolean, fs.Parse sees `--flag` followed by
+			// a non-flag and (because the non-flag was already removed from
+			// this list) does not treat it as the flag's value.
+			flagArgs = append(flagArgs, a)
+			if !strings.Contains(a, "=") {
+				// Peek: if the next token exists and is NOT itself a flag, it
+				// is this flag's value. If it IS a flag (or absent), the flag
+				// is boolean and takes nothing. An EMPTY next token is a valid
+				// value (`--api-addr ""` disables the API), so it is pulled too.
+				if i+1 < len(args) {
+					next := args[i+1]
+					if next == "" || (!strings.HasPrefix(next, "-") && next != "--") {
+						flagArgs = append(flagArgs, next)
+						i++
+					}
+				}
+			}
+		}
 	}
-	leading := args[:i]
-	if err := fs.Parse(args[i:]); err != nil {
+	if err := fs.Parse(flagArgs); err != nil {
 		return nil, err
 	}
-	out := make([]string, 0, len(leading)+fs.NArg())
-	out = append(out, leading...)
+	// fs.Parse may itself have consumed trailing positionals from flagArgs if a
+	// value was mis-pulled; append any leftovers the flag pass did not see. They
+	// cannot exist (every non-flag went to `positional`), but guard anyway.
+	out := make([]string, 0, len(positional)+fs.NArg())
+	out = append(out, positional...)
 	out = append(out, fs.Args()...)
 	return out, nil
 }

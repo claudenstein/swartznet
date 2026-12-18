@@ -51,6 +51,15 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 	// the thin client stays compatible with a controller-less daemon.
 	downloads := fetchDownloads(*apiAddr)
 
+	// Best-effort publisher fetch: GET /status deliberately carries only the
+	// Layer-D totals (the per-keyword list is reserved for GET /publish), so
+	// merge /publish in here or the per-keyword branch below is dead code and
+	// a node with published keywords still reads "(no keywords published yet)".
+	// Any error silently leaves the totals-only view.
+	if pub := fetchPublish(*apiAddr); pub != nil {
+		st.Publisher.Keywords = pub.Keywords
+	}
+
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
@@ -71,6 +80,31 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 type statusEnvelope struct {
 	Status    httpapi.StatusResponse    `json:"status"`
 	Downloads *httpapi.TorrentsResponse `json:"downloads,omitempty"`
+}
+
+// fetchPublish best-effort fetches the Layer-D publisher state (GET /publish),
+// which carries the per-keyword list GET /status omits. Any error returns nil
+// so the caller keeps its totals-only view.
+func fetchPublish(apiAddr string) *httpapi.PublisherStatus {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+apiAddr+"/publish", nil)
+	if err != nil {
+		return nil
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	var out httpapi.PublisherStatus
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil
+	}
+	return &out
 }
 
 func fetchDownloads(apiAddr string) *httpapi.TorrentsResponse {

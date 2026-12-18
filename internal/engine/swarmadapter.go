@@ -26,30 +26,70 @@ var extName = pp.ExtensionName(ltepwire.ExtensionName)
 // semaphore is exhausted, so HandleMessage sees the send as failed, not queued.
 var errReplyOverloaded = errors.New("engine: sn_search reply dropped: writer slots exhausted")
 
-// peerTracker maps a remote address to its live anacrolix connection, so the
+// peerTracker maps a remote address to its live anacrolix connections, so the
 // sn_search sender can resolve a PeerToken to a conn without exposing any
 // addr-keyed map to callers.
+//
+// It is REF-COUNTED per address: two torrents downloading from the same peer
+// is routine, and both conns share one RemoteAddr. A naive single-slot map
+// let the PeerConnClosed of EITHER conn wipe the tracker entry (and, via the
+// engine callback, the whole swarmsearch PeerState) for the peer that was
+// still connected on the other torrent — stranding sn_search on a live conn.
+// add increments the count and stores the latest conn; remove decrements and
+// only truly forgets the address at zero, reporting whether that happened so
+// the caller can gate swarmsearch.OnPeerClosed on the last live conn.
 type peerTracker struct {
 	mu    sync.RWMutex
-	conns map[string]*torrent.PeerConn
+	conns map[string]*peerEntry
 }
 
-func newPeerTracker() *peerTracker { return &peerTracker{conns: make(map[string]*torrent.PeerConn)} }
+type peerEntry struct {
+	conn *torrent.PeerConn
+	refs int
+}
 
+func newPeerTracker() *peerTracker { return &peerTracker{conns: make(map[string]*peerEntry)} }
+
+// add records a new connection to addr, keeping the most recent conn for
+// sending. Returns nothing; refcounting is internal.
 func (t *peerTracker) add(addr string, pc *torrent.PeerConn) {
 	t.mu.Lock()
-	t.conns[addr] = pc
+	e := t.conns[addr]
+	if e == nil {
+		e = &peerEntry{}
+		t.conns[addr] = e
+	}
+	e.conn = pc
+	e.refs++
 	t.mu.Unlock()
 }
-func (t *peerTracker) remove(addr string) {
+
+// remove releases one connection to addr. It returns true when this was the
+// LAST live conn for the address (the entry is deleted) — the caller uses that
+// to fire swarmsearch.OnPeerClosed exactly once, on the final teardown.
+func (t *peerTracker) remove(addr string) bool {
 	t.mu.Lock()
-	delete(t.conns, addr)
-	t.mu.Unlock()
+	defer t.mu.Unlock()
+	e := t.conns[addr]
+	if e == nil {
+		return false
+	}
+	if e.refs > 0 {
+		e.refs--
+	}
+	if e.refs == 0 {
+		delete(t.conns, addr)
+		return true
+	}
+	return false
 }
 func (t *peerTracker) get(addr string) *torrent.PeerConn {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return t.conns[addr]
+	if e := t.conns[addr]; e != nil {
+		return e.conn
+	}
+	return nil
 }
 
 // swarmSender implements swarmsearch.Transport. It resolves a PeerToken to a

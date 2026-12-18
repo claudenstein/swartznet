@@ -19,6 +19,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 // KeyFilePerms is the exact mode identity.key is created with and must keep.
@@ -65,8 +66,22 @@ func loadFromDisk(path string) (*Identity, error) {
 	if st.IsDir() {
 		return nil, fmt.Errorf("identity: %q is a directory, not a key file", path)
 	}
-	if perm := st.Mode().Perm(); perm != KeyFilePerms {
-		return nil, fmt.Errorf("identity: %q has insecure permissions %#o, want %#o (chmod or delete the file)", path, perm, KeyFilePerms)
+	// The exact-0600 gate is a Unix permission-bit check. On Windows the OS has
+	// no Unix mode bits: os.Stat reports regular files as 0666 (or 0444 when
+	// read-only) and os.Chmod cannot set 0600, so demanding exactly 0600 would
+	// reject EVERY key file the shipped Windows build creates — the node would
+	// silently lose its identity (publisher pubkey, Layer-D, signing) on the
+	// second run. There we enforce only "not read-only" (0444 / write-protected),
+	// which is the meaningful Windows analogue of "not world-writable".
+	if runtime.GOOS != "windows" {
+		if perm := st.Mode().Perm(); perm != KeyFilePerms {
+			return nil, fmt.Errorf("identity: %q has insecure permissions %#o, want %#o (chmod or delete the file)", path, perm, KeyFilePerms)
+		}
+	} else if perm := st.Mode().Perm(); perm == 0o444 {
+		// Windows: reject a read-only (write-protected) key file — the closest
+		// available signal to the Unix "not group/other-writable" guarantee. A
+		// normally-created file reports 0666 and is accepted.
+		return nil, fmt.Errorf("identity: %q is read-only on Windows (delete or un-protect the file)", path)
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
