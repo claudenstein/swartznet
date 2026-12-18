@@ -1,7 +1,6 @@
 package gui
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -53,25 +52,39 @@ func newSettingsTab(d *daemon.Daemon) *settingsTab {
 	))
 
 	// Sharing prefs (the operator half of the sn_search capability mask).
-	shareLocal := widget.NewCheck("Answer local-index queries (ShareLocal=2)", nil)
+	//
+	// ShareLocal is a TRI-STATE (0=off, 1=in-swarm-only, 2=full local index), so
+	// it is a select — NOT a checkbox. A checkbox collapses it to a boolean and
+	// the old `SetChecked(s.ShareLocal > 0)` + `if checked { =2 }` round-trip
+	// SILENTLY upgraded a ShareLocal=1 (in-swarm-only) node to 2 (full local
+	// index) the moment the operator saved ANY field in this card — a privacy
+	// change they never chose. The select mirrors the web UI's three-way option
+	// and preserves the exact value.
+	shareOptions := []string{
+		"Off — don't answer",
+		"In-swarm peers only",
+		"Full local index",
+	}
+	shareLocal := widget.NewSelect(shareOptions, nil)
 	fileHits := widget.NewCheck("Share file hits", nil)
 	contentHits := widget.NewCheck("Share content hits", nil)
 	if e := d.Eng; e != nil {
 		s := e.Sharing()
-		shareLocal.SetChecked(s.ShareLocal > 0)
+		shareLocal.SetSelectedIndex(shareLocalIndex(int(s.ShareLocal)))
 		fileHits.SetChecked(s.FileHits)
 		contentHits.SetChecked(s.ContentHits)
 	}
 	saveShare := widget.NewButton("Apply", func() {
 		if e := d.Eng; e != nil {
 			s := ltepwire.Sharing{FileHits: fileHits.Checked, ContentHits: contentHits.Checked}
-			if shareLocal.Checked {
-				s.ShareLocal = 2
-			}
+			s.ShareLocal = uint8(shareLocalIndexValue(shareLocal.SelectedIndex()))
 			e.SetSharing(s)
 		}
 	})
-	sharing := widget.NewCard("Sharing (sn_search)", "", container.NewVBox(shareLocal, fileHits, contentHits, saveShare))
+	sharing := widget.NewCard("Sharing (sn_search)", "", container.NewVBox(
+		labeledRowWidget("Answer local-index queries", shareLocal),
+		fileHits, contentHits, saveShare,
+	))
 
 	aboutBtn := widget.NewButton("About SwartzNet", func() {
 		if w := se.window(); w != nil {
@@ -137,6 +150,32 @@ func labeledRow(label string, e *widget.Entry) fyne.CanvasObject {
 	return container.NewBorder(nil, nil, widget.NewLabel(label), nil, e)
 }
 
+// labeledRowWidget is labeledRow for a non-Entry control (e.g. a Select), so a
+// labelled select can sit in the same row layout as the Entry-based rows.
+func labeledRowWidget(label string, c fyne.CanvasObject) fyne.CanvasObject {
+	return container.NewBorder(nil, nil, widget.NewLabel(label), nil, c)
+}
+
+// shareLocalIndex maps a ShareLocal value (0/1/2) to the index of its option in
+// shareOptions, clamping out-of-range values to "Off" (index 0) so a malformed
+// config never leaves the select unselected.
+func shareLocalIndex(v int) int {
+	if v < 0 || v > 2 {
+		return 0
+	}
+	return v
+}
+
+// shareLocalIndexValue is the inverse of shareLocalIndex: the ShareLocal value a
+// select index corresponds to. An out-of-range index (should not happen — the
+// select only offers 3 options) maps to 0 (Off), the safe default.
+func shareLocalIndexValue(idx int) int {
+	if idx < 0 || idx > 2 {
+		return 0
+	}
+	return idx
+}
+
 func parseInt64(s string) int64 {
 	n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
 	if err != nil || n < 0 {
@@ -158,5 +197,3 @@ func (se *settingsTab) window() fyne.Window {
 	}
 	return nil
 }
-
-var _ = fmt.Sprintf

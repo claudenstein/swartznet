@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -276,3 +277,66 @@ func BuildMultiFileTorrentForAdoption(t *testing.T, dir string, files map[string
 }
 
 var _ = context.Background // keep context imported for future harness use
+
+// TestMarshalSessionCopyBackfillsInfoBytes pins the E6 fix: a caller-built
+// metainfo with no InfoBytes would, naively bencoded, omit the "info" dict —
+// the session copy would then fail metainfo.Load on every restore and the
+// torrent would re-add broken forever. marshalSessionCopy backfills InfoBytes
+// from the LIVE torrent's metainfo (which anacrolix populates once metadata is
+// known), so the persisted copy is always reloadable.
+func TestMarshalSessionCopyBackfillsInfoBytes(t *testing.T) {
+	e := testEngine(t)
+	content := []byte(strings.Repeat("e6-backfill-", 400))
+
+	src := t.TempDir()
+	mi, _ := adoptionFixture(t, src, "e6.bin", content)
+	wantIH := mi.HashInfoBytes()
+
+	// Add the REAL metainfo so an anacrolix torrent (and its live metainfo,
+	// which anacrolix populates with InfoBytes once metadata is known) exists.
+	h, err := e.AddTorrentMetaInfo(mi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-h.T.GotInfo()
+
+	// A caller-built copy with InfoBytes stripped — the exact shape that would
+	// marshal to an info-less .torrent without the backfill.
+	stripped := &metainfo.MetaInfo{
+		CreationDate: mi.CreationDate,
+		Comment:      mi.Comment,
+		// InfoBytes deliberately empty.
+	}
+	raw, err := marshalSessionCopy(h.T, stripped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stripped.InfoBytes) == 0 {
+		t.Fatal("marshalSessionCopy did not backfill InfoBytes from the live torrent")
+	}
+	reloaded, err := metainfo.Load(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("backfilled session copy fails to reload: %v", err)
+	}
+	if reloaded.HashInfoBytes() != wantIH {
+		t.Fatalf("reloaded infohash %s != %s", reloaded.HashInfoBytes(), wantIH)
+	}
+
+	// Contrast: WITHOUT the backfill, the same stripped metainfo marshals to an
+	// info-less document ("d e" — an empty dict). metainfo.Load accepts it but
+	// UnmarshalInfo then fails (EOF), which is exactly the "session copy fails
+	// to reload on every restore" failure mode the fix prevents. This documents
+	// WHY the backfill is load-bearing.
+	naive := &metainfo.MetaInfo{CreationDate: mi.CreationDate} // InfoBytes empty
+	naiveBytes, err := bencode.Marshal(*naive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	naiveReloaded, err := metainfo.Load(bytes.NewReader(naiveBytes))
+	if err != nil {
+		t.Fatalf("info-less marshal should still Load: %v", err)
+	}
+	if _, err := naiveReloaded.UnmarshalInfo(); err == nil {
+		t.Fatal("info-less marshal should fail UnmarshalInfo (the bug the fix prevents)")
+	}
+}

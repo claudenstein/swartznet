@@ -9,6 +9,7 @@ import (
 	"sort"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/swartznet/swartznet/contracts/dhtschema"
 )
@@ -141,11 +142,38 @@ func (m *Manifest) AddHit(keyword string, hit dhtschema.KeywordHit) (int, error)
 // fitHitToCap trims a hit's cached name until a single-hit KeywordValue fits
 // under the BEP-44 size cap. An infohash-only hit (empty name) is tiny, so this
 // always converges to a publishable, still-discoverable hit.
+//
+// The trim is RUNE-BOUNDARY-SAFE: cutting at an arbitrary byte can split a
+// multi-byte UTF-8 rune, and the resulting name is arbitrary bytes on the wire
+// (bencode is byte-safe, so nothing breaks, but a reader rendering it shows
+// mojibake). We back off the cut point to the nearest rune boundary, matching
+// the ltepwire name-truncation discipline.
 func fitHitToCap(h dhtschema.KeywordHit) dhtschema.KeywordHit {
 	for len(h.N) > 0 && dhtschema.EstimateValueSize(dhtschema.KeywordValue{Hits: []dhtschema.KeywordHit{h}}) > dhtschema.MaxValueBytes {
-		h.N = h.N[:len(h.N)*3/4] // shrink ~25% per pass; converges in a few steps
+		h.N = shrinkRuneSafe(h.N) // ~25% per pass, cut on a rune boundary; converges in a few steps
 	}
 	return h
+}
+
+// shrinkRuneSafe cuts s to ~75% of its length, backing the cut point off to the
+// nearest preceding rune boundary so no multi-byte rune is split. Falls back to
+// a hard byte cut only for a pathological non-UTF-8 tail (where there is no rune
+// boundary to honor).
+func shrinkRuneSafe(s string) string {
+	cut := len(s) * 3 / 4
+	if cut >= len(s) {
+		return s
+	}
+	// Back off to a rune boundary: if the byte at cut is a UTF-8 continuation
+	// byte (0b10xxxxxx), step back to the start of that rune.
+	for cut > 0 && cut < len(s) && s[cut]&0xC0 == 0x80 {
+		cut--
+	}
+	if !utf8.ValidString(s[:cut]) {
+		// Non-UTF-8 input: keep the byte cut (nothing better to honor).
+		return s[:cut]
+	}
+	return s[:cut]
 }
 
 // RemoveAllHits scrubs infohash from every keyword. Emptied entries are dropped

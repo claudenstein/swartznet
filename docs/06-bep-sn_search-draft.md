@@ -256,6 +256,18 @@ Defined reject codes:
 | 3 | query_too_broad | Query produces too many results or contains only stop-words. |
 | 4 | shutting_down | Responder is closing. |
 
+> **Reject-code overload (documented, not a wire change).** The reference
+> implementation also emits code `4` (`shutting_down`) with the free-form reason
+> string `"searcher_disabled"` when the node is up but local search is turned off
+> (`ShareLocal != 2`) — i.e. it is NOT closing, it simply has no searcher. The
+> numeric code set above is deliberately small and `4` is the closest fit
+> ("cannot serve queries right now"); the `reason` string disambiguates. Reject
+> `reason` is free-form and not part of the frozen numeric contract, so interop
+> is unaffected — a reader that keys only on the numeric code should treat `4` as
+> "temporarily un serviceable", and one that reads `reason` can tell a genuine
+> shutdown from a disabled searcher. A future revision MAY add a dedicated
+> `not_shared` code; doing so would be a new code number, never a renumbering.
+
 #### peer_announce (msg_type 3)
 
 ```
@@ -287,40 +299,59 @@ Earlier draft revisions of this document specified
 IP/port/cap/pk lists for *other* search-capable peers. That
 schema was retired during M15b in favour of the per-connection
 self-announcement above; peer discovery is now handled by the
-ambient swarm itself (see `internal/swarmsearch/feeler.go`
-and `peerbook.go` for the current implementation).
+ambient swarm itself (the `sn_peers` PEX gossip in
+`internal/swarmsearch/gossip.go` plus the engine's rendezvous
+meeting-point swarms — see `docs/12-rendezvous-draft.md`). The
+earlier `feeler.go` / `peerbook.go` files no longer exist; they
+were removed together with the retired gossip schema.
 
 ### Rate limits
 
-The responder is the authority on its own rate limits.
-Suggested defaults:
+The responder is the authority on its own rate limits. The
+reference implementation uses a per-peer **token bucket**
+(`internal/swarmsearch/ratelimit.go`), NOT a fixed per-hour
+quota, and applies it uniformly — there is no per-scope
+weighting in the shipped policy:
 
-- One outstanding query per connection at a time. A second
-  query MUST receive a `reject` of code `0`.
-- 100 queries per peer per hour for any combination of `n`
-  and `f` scope.
-- 10 queries per peer per hour for `c` scope (more expensive).
+- Default: **5 queries/sec with a burst of 10** per peer
+  (`DefaultRateLimit`), refilling continuously. A peer that
+  exceeds the bucket receives a `reject` of code `0`
+  (`rate_limited`).
+- The bucket is keyed by peer address and lazily created full,
+  so an idle peer accumulates burst capacity up to the cap.
 
-Implementations MAY override these for trusted peers (e.g.
-peers whose pubkey appears in the local known-good list).
+Earlier draft revisions suggested a per-hour quota (100/hour for
+`n`/`f`, 10/hour for `c`); that model was replaced by the token
+bucket because a per-hour counter cannot bound burst traffic the
+way a refilling bucket does, and the scope-weighted tier was
+dropped as unnecessary complexity. The numeric values above are
+the SHIPPED defaults; implementations MAY override them for
+trusted peers (e.g. peers whose pubkey appears in the local
+known-good list) or tune `QueriesPerSecond` / `Burst` freely —
+the wire format does not encode the rate policy.
 
-### Result merging and the LRU hit cache
+### Result merging and the LRU hit cache (PLANNED, not implemented)
 
 When a query fans out to N peers and several of them return
 the same popular torrent, the merge step needs to deduplicate
-by infohash and accumulate per-source attribution. Reference
-implementations SHOULD maintain a bounded LRU cache of
-recently-seen `MergedHit` records keyed by infohash so the
-merge can skip redundant metadata comparison for hits already
-in the cache and just increment the source count. The
-SwartzNet reference implements this in
-`internal/swarmsearch/hitcache.go` (default 4096 entries).
+by infohash and accumulate per-source attribution. A future
+optimisation MAY maintain a bounded LRU cache of recently-seen
+`MergedHit` records keyed by infohash so the merge can skip
+redundant metadata comparison for hits already in the cache and
+just increment the source count.
 
+**Status: PLANNED, not implemented.** The SwartzNet reference
+does NOT ship a merge-time LRU cache today — `internal/
+swarmsearch/query.go` merges by infohash directly with no
+hit cache, and the earlier `hitcache.go` file was removed. (An
+earlier revision of this section described a 4096-entry LRU in
+`internal/swarmsearch/hitcache.go`; that file no longer exists.)
 This is purely a local performance optimisation — the wire
 format does not change, and a correct implementation that does
-no merge-time caching is fully interoperable. A future v1.1
-profile may add SipHash-keyed compact result encoding (BIP-152
-style) that exploits the same cache as its source-of-truth
+no merge-time caching (as the reference does) is fully
+interoperable. A future v1.1 profile may add SipHash-keyed
+compact result encoding (BIP-152 style) that exploits such a
+cache as its source-of-truth
 state.
 
 ### Backwards compatibility
@@ -345,28 +376,41 @@ SwartzNet client at `internal/swarmsearch/`:
 
 - `protocol.go` — per-peer state, LTEP handshake observation,
   per-direction `peer_announce` emission.
-- `services.go` — `ServiceBits` bitfield with named constants
-  for every defined feature plus helpers (`Has`, `With`,
-  `Without`, `DefaultServices`).
-- `wire.go` — message encode / decode (uses
-  `github.com/anacrolix/torrent/bencode`).
+- `wire.go` / `services.go` — message encode / decode and the
+  `ServiceBits` bitfield (named constants for every defined
+  feature plus helpers `Has` / `With` / `Without` /
+  `DefaultServices`), using `github.com/anacrolix/torrent/bencode`.
+  NOTE: the frozen `sn_search` / `sn_peers` envelope actually
+  lives in the shared `contracts/ltepwire` package (`wire.go`,
+  `services.go`, `bounded.go`), which both the responder and
+  initiator import; `internal/swarmsearch/wire.go` and
+  `internal/swarmsearch/services.go` do not exist as separate
+  files.
 - `handler.go` — server-side query dispatch, capability gate,
   and reject paths.
 - `query.go` — outbound `Query()` fan-out with txid routing
   and merge-by-infohash.
-- `hitcache.go` — bounded LRU of MergedHits used by the merge
-  step.
-- `ratelimit.go` — per-peer inbound query rate limiter.
+- `ratelimit.go` — per-peer inbound query rate limiter (token
+  bucket).
 - `misbehavior.go` — defence-in-depth misbehavior-score
   tracker; peers exceeding threshold are demoted/dropped.
-- `peerbook.go` + `feeler.go` — opportunistic discovery of
-  search-capable peers in the ambient swarm.
+- `gossip.go` — `sn_peers` PEX gossip emission/consent (the
+  successor to the retired peer_announce gossip schema).
+- `sync_start.go` / `sync_session.go` / `sync_dispatch.go` /
+  `records.go` — the RIBLT-style block-sync extension.
+
+Files that do NOT exist (referenced by earlier revisions, since
+removed): `hitcache.go` (the merge-time LRU was never shipped —
+see "Result merging and the LRU hit cache" above), `peerbook.go`
+and `feeler.go` (removed with the retired peer_announce gossip
+schema). A second implementer should look in `contracts/ltepwire`
+for the wire codec, not `internal/swarmsearch`.
 
 The reference implementation has ~40 unit tests covering
 encode/decode round-trip, capability bit handling, inbound
 query handling against a faked local index, outbound fan-out
-with mocked senders, hit-cache LRU semantics, and rate
-limiting. All tests run under `go test -race`.
+with mocked senders, and rate limiting. All tests run under
+`go test -race`.
 
 ## Security Considerations
 
@@ -381,13 +425,22 @@ limiting. All tests run under `go test -race`.
   set.
 - Integrity of the result list. Implementations SHOULD
   cap response sizes (default: 100 hits) to bound the
-  damage from a malicious responder flooding hits.
+  damage from a malicious responder flooding hits. The
+  reference enforces this on BOTH sides: the responder caps
+  its own response at 100 hits, and the initiator's decode
+  (`contracts/ltepwire.DecodeResult`) rejects a frame over
+  `MaxResultBytes` and truncates the hit / per-hit match
+  lists to `MaxResultHits` / `MaxMatchesPerHit` — so a hostile
+  oversized result cannot force unbounded decode + merge work
+  on the local index.
 
 `sn_search` DOES provide:
 
 - Strict opt-in (vanilla clients are unaffected).
-- Rate-limited responses (default 100 queries/hour; configurable).
-- Bounded payload sizes (response capped at 100 hits).
+- Rate-limited responses (per-peer token bucket; default
+  5 queries/sec, burst 10 — configurable; see "Rate limits").
+- Bounded payload sizes (response capped at 100 hits, on
+  both the encode and decode sides).
 - No exposure of any local content to peers that did not
   ask for it via a query.
 

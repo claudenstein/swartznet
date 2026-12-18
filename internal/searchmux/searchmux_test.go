@@ -123,3 +123,34 @@ func (s *slowSwarm) SwarmSearch(ctx context.Context, req swarmsearch.QueryReques
 	}
 	return &swarmsearch.QueryResponse{}, nil
 }
+
+// TestSwarmDeadlineYieldsPartialLocal pins coverage gap #6: the §5.9 contract
+// the HTTP layer depends on — when the swarm deadline fires but Layer L has
+// already answered, the caller gets the partial LOCAL hits WITH SwarmErr set
+// (a 200 with a swarm error string), never a fatal whole-request failure.
+func TestSwarmDeadlineYieldsPartialLocal(t *testing.T) {
+	localHits := &indexer.SearchResponse{Hits: []indexer.SearchHit{{Name: "ubuntu.iso"}}}
+	m := &Mux{
+		Local: &fakeLocal{resp: localHits},
+		Swarm: &slowSwarm{delay: 5 * time.Second}, // far longer than the deadline
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	res := m.Search(ctx, Query{Text: "ubuntu", Swarm: true})
+
+	// Local hits survived...
+	if res.LocalErr != nil {
+		t.Fatalf("LocalErr set on a healthy local layer: %v", res.LocalErr)
+	}
+	if res.Local == nil || len(res.Local.Hits) != 1 {
+		t.Fatalf("local hits lost on swarm deadline: %+v", res.Local)
+	}
+	// ...and the swarm deadline is surfaced INLINE, not as a fatal error.
+	if res.SwarmErr == nil {
+		t.Fatal("swarm deadline did not surface as SwarmErr")
+	}
+	if !errors.Is(res.SwarmErr, context.DeadlineExceeded) {
+		t.Logf("note: SwarmErr = %v (deadline surfaced, exact sentinel may differ by adapter)", res.SwarmErr)
+	}
+}

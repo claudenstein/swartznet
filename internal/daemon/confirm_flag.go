@@ -2,8 +2,8 @@ package daemon
 
 import (
 	"encoding/hex"
-	"fmt"
 
+	"github.com/swartznet/swartznet/internal/admission"
 	"github.com/swartznet/swartznet/internal/engine"
 	"github.com/swartznet/swartznet/internal/httpapi"
 	"github.com/swartznet/swartznet/internal/reputation"
@@ -17,6 +17,12 @@ func (d *Daemon) Confirm(ihHex string) (httpapi.ConfirmResult, error) {
 	ih, err := decodeInfohash(ihHex)
 	if err != nil {
 		return httpapi.ConfirmResult{}, err
+	}
+	if d.Eng == nil || d.Eng.IsClosed() {
+		// A confirm issued against a torn-down engine (the GUI's confirm/flag
+		// goroutines can outlive the window close by a moment). Return the
+		// httpapi sentinel so the HTTP layer maps it to 503, never a 500.
+		return httpapi.ConfirmResult{}, httpapi.ErrEngineClosed
 	}
 	confirmed, ok := d.Eng.ConfirmHit(ih, ihHex)
 	if !ok {
@@ -33,6 +39,9 @@ func (d *Daemon) Confirm(ihHex string) (httpapi.ConfirmResult, error) {
 func (d *Daemon) Flag(ihHex string) (httpapi.FlagResult, error) {
 	if _, err := decodeInfohash(ihHex); err != nil {
 		return httpapi.FlagResult{}, err
+	}
+	if d.Eng == nil || d.Eng.IsClosed() {
+		return httpapi.FlagResult{}, httpapi.ErrEngineClosed
 	}
 	res, ok := d.Eng.FlagHit(ihHex)
 	if !ok {
@@ -54,8 +63,6 @@ func decodeInfohash(ihHex string) ([20]byte, error) {
 	return ih, nil
 }
 
-var _ = fmt.Sprintf // keep fmt available for future error context
-
 // reputationView adapts the engine's reputation tracker to
 // admission.ReputationView. A nil tracker scores the neutral prior so
 // admission still denies unknown pubkeys deterministically.
@@ -66,7 +73,9 @@ type reputationView struct {
 func (v reputationView) Score(pub [32]byte) float64 {
 	t := v.eng.ReputationTracker()
 	if t == nil {
-		return 0.5
+		// The neutral prior, referenced by its admission constant (NOT a
+		// hardcoded 0.5) so a future change to the prior cannot drift here.
+		return admission.UnknownPrior
 	}
 	return t.Score(reputation.PubKey(pub))
 }

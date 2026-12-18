@@ -163,9 +163,25 @@ func TestPeerAnnounceTriggersGossip(t *testing.T) {
 	if len(frames) == 0 {
 		t.Fatal("a gossip-bit peer_announce did not trigger an sn_peers send")
 	}
-	addrs, _ := ltepwire.DecodeSnPeers(frames[len(frames)-1])
-	if len(addrs) != 1 || net.IP(addrs[0].IP).String() != "1.2.3.4" {
-		t.Fatalf("triggered gossip payload = %v, want [1.2.3.4]", addrs)
+	// The announce worker may emit more than one sn_peers (gossipToAllLocked
+	// enqueues one per gossip-capable peer, and the worker is concurrent with
+	// this assertion), so scan ALL captured frames and require that SOME frame
+	// introduced the pre-existing peer 1.2.3.4 — the property under test. Taking
+	// only the last frame raced a concurrent 8.8.8.8-gossip frame and flaked.
+	var found bool
+	for _, f := range frames {
+		addrs, err := ltepwire.DecodeSnPeers(f)
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			if net.IP(a.IP).String() == "1.2.3.4" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no triggered gossip frame introduced 1.2.3.4 (captured %d frame(s))", len(frames))
 	}
 }
 
@@ -228,5 +244,44 @@ func TestIsPublicIP(t *testing.T) {
 	}
 	if isPublicIP(nil) {
 		t.Error("isPublicIP(nil) should be false")
+	}
+}
+
+// TestHandleSnPeersV6DialString pins coverage gap #2: a public IPv6 peer
+// address survives encode→decode→compactToDial as a properly BRACKETED
+// "[ip]:port" dial string (net.JoinHostPort brackets colons), which the engine's
+// parseNumericPeers re-parses via net.SplitHostPort. Without the bracketing a
+// colon-containing bare v6 would mis-split and the peer would be unreachable.
+func TestHandleSnPeersV6DialString(t *testing.T) {
+	p := New(testLog())
+	defer p.Close()
+	sink := &fakePeerSink{}
+	p.SetPeerSink(sink)
+	injectGossipPeer(p, "8.8.8.8:2")
+
+	// A public v6 endpoint 2001:db8::42 (16-byte IP).
+	v6 := ltepwire.CompactAddr{IP: net.ParseIP("2001:db8::42").To16(), Port: 51413}
+	frame, err := ltepwire.EncodeSnPeers([]ltepwire.CompactAddr{v6})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.handleSnPeers("8.8.8.8:2", frame)
+
+	got := sink.snapshot()
+	if len(got) != 1 {
+		t.Fatalf("sink got %v, want exactly 1 v6 peer", got)
+	}
+	// The dial string must be bracketed so a v6 address round-trips through
+	// net.SplitHostPort (which the engine's parseNumericPeers relies on).
+	if got[0] != "[2001:db8::42]:51413" {
+		t.Fatalf("v6 dial string = %q, want bracketed [2001:db8::42]:51413", got[0])
+	}
+	// And it must re-split cleanly (the consumer-side contract).
+	host, portStr, err := net.SplitHostPort(got[0])
+	if err != nil {
+		t.Fatalf("consumer SplitHostPort failed on %q: %v", got[0], err)
+	}
+	if host != "2001:db8::42" || portStr != "51413" {
+		t.Fatalf("re-split = (%q,%q), want (2001:db8::42,51413)", host, portStr)
 	}
 }

@@ -641,3 +641,43 @@ func containsString(xs []string, s string) bool {
 	}
 	return false
 }
+
+// failingLookupBackend errors every Lookup (models a wired-but-broken indexer
+// set) while satisfying RecordBackend.
+type failingLookupBackend struct{}
+
+func (failingLookupBackend) Publish(context.Context, []string, dhtschema.KeywordHit) error {
+	return nil
+}
+func (failingLookupBackend) Refresh(context.Context) error           { return nil }
+func (failingLookupBackend) Retract(context.Context, [20]byte) error { return nil }
+func (failingLookupBackend) Lookup(context.Context, [32]byte, string) ([]dhtschema.KeywordHit, error) {
+	return nil, errFail
+}
+func (failingLookupBackend) Status() PublisherStatus { return PublisherStatus{} }
+func (failingLookupBackend) Close() error            { return nil }
+
+// TestLookupAllIndexersError pins coverage gap #8: when every wired indexer's
+// backend errors, the lookup tolerates the failures ("one responder suffices" —
+// here ZERO respond) and returns an EMPTY response with IndexersResponded=0,
+// never a fatal error. The caller sees "no results", not a 500.
+func TestLookupAllIndexersError(t *testing.T) {
+	t.Parallel()
+	var pub [32]byte
+	pub[0] = 0xab
+	lk := NewLookup(failingLookupBackend{})
+	lk.AddIndexer(pub, "broken")
+	resp, err := lk.Query(context.Background(), "ubuntu")
+	if err != nil {
+		t.Fatalf("all-indexers-error must not be fatal: %v", err)
+	}
+	if resp.IndexersAsked != 1 {
+		t.Errorf("IndexersAsked = %d, want 1 (the indexer was wired)", resp.IndexersAsked)
+	}
+	if resp.IndexersResponded != 0 {
+		t.Errorf("IndexersResponded = %d, want 0 (every backend errored)", resp.IndexersResponded)
+	}
+	if len(resp.Hits) != 0 {
+		t.Errorf("hits = %+v, want empty", resp.Hits)
+	}
+}

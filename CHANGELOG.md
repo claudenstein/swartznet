@@ -9,6 +9,47 @@ format follows [Keep a Changelog][kac]; the project follows
 
 ## Unreleased
 
+### Fixed — second review pass: remaining nits + GUI polish (2026-12-17)
+
+Follow-up to the first review pass above, clearing the deferred nit/coverage
+backlog and polishing the native GUI. Every change has a regression test; the
+tree is `gofmt`/`go vet`/`go mod tidy` clean and race-clean, and the pure-Go
+tree cross-compiles for Windows.
+
+- **Engine:** `FetchCompanionTorrent` validates and returns the file under
+  `BestName()` (prefers `name.utf-8`), matching where anacrolix actually writes
+  it — a crafted companion whose `name.utf-8` differs from `name` no longer
+  passes validation but resolves to a different path. `AddTorrentMetaInfo`
+  backfills a caller-built metainfo's missing `InfoBytes` from the live torrent
+  before persisting the session copy, so an info-less `.torrent` can never be
+  written (which would fail `metainfo.Load` on every restore). The session's
+  test-only `update` is documented as such.
+- **swarmsearch:** the wire `rank` field is now a RELATIVE 0-1000 score
+  (normalized by the max in the result set) instead of a saturating
+  `int(rawBleveScore*1000)` that clamped every real hit to 1000; inbound
+  `sn_search` result frames are decode-bounded; `sn_peers` v4/v6 cap-straddle and
+  v6 dial-string bracketing are pinned by tests.
+- **dhtindex:** `fitHitToCap` truncates a hit name on a rune boundary (no more
+  mojibake from a split multi-byte rune); the Layer-D publisher publishes inline
+  on queue overflow instead of dropping; companion content fingerprints are
+  combined cancellation-free (order-independent, no XOR-cancel collision).
+- **companion/daemon:** the follow file is written via a unique tempfile + rename
+  (no cross-process torn write); the 10k-follow write/read size symmetry is
+  pinned.
+- **GUI:** the ShareLocal sharing pref is a tri-state SELECT (off / in-swarm /
+  full) instead of a checkbox that silently upgraded an in-swarm-only node to a
+  full local index on any save; the Downloads tab gains an Index/Unindex toggle
+  and richer rows (indexing progress, rates, trusted-publisher mark); poll
+  goroutines no longer touch the engine mid-teardown.
+- **CLI/HTTP:** `search` no longer creates an empty Bleve index as a side effect
+  and probes a running daemon first (no more 3s lock-probe latency on the common
+  daemon-up path); the server's default search limit is aligned to 20 (matching
+  CLI/GUI/web/indexer); the GUI create dialog pre-flights the output directory;
+  `confirm_flag` uses `admission.UnknownPrior` instead of a hardcoded 0.5.
+- **Docs/tests:** docs/06 reconciled to the shipped rate-limit policy, reject-code
+  overload, and reference-implementation file list; the Unix-only signal test is
+  build-tagged so the CLI tests compile on Windows.
+
 ### Fixed — whole-codebase review pass: content adoption, queue starvation, and a batch of hardening fixes (2026-12-17)
 
 A full codebase review (engine, the three search layers, companion,

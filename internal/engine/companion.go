@@ -164,8 +164,14 @@ func validateCompanionInfo(info *metainfo.Info) error {
 	if info.TotalLength() > maxCompanionBytes {
 		return fmt.Errorf("engine: companion torrent declares %d bytes, exceeds cap %d", info.TotalLength(), maxCompanionBytes)
 	}
-	if unsafeCompanionName(info.Name) {
-		return fmt.Errorf("engine: companion torrent has unsafe name %q", info.Name)
+	// BestName, NOT Name: anacrolix stores the file under BestName() (which
+	// prefers name.utf-8), so validating/returning the raw Name would let a
+	// crafted companion whose name.utf-8 differs from name pass the checks yet
+	// be written to a different filename than the one returned — ResolveTree's
+	// os.ReadFile would then fail. Use BestName so validation and the returned
+	// path agree with where the library actually puts the bytes.
+	if unsafeCompanionName(info.BestName()) {
+		return fmt.Errorf("engine: companion torrent has unsafe name %q", info.BestName())
 	}
 	return nil
 }
@@ -273,5 +279,8 @@ func (e *Engine) FetchCompanionTorrent(ctx context.Context, infohash [20]byte) (
 		case <-ticker.C:
 		}
 	}
-	return filepath.Join(e.cfg.DataDir, info.Name), nil
+	// BestName matches the filename anacrolix's default path maker joins under
+	// DataDir (see validateCompanionInfo), so the returned path is exactly
+	// where the single file was written.
+	return filepath.Join(e.cfg.DataDir, info.BestName()), nil
 }

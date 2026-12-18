@@ -226,7 +226,7 @@ func (e *Engine) AddTorrentMetaInfo(mi *metainfo.MetaInfo) (*Handle, error) {
 	e.mu.Unlock()
 	if !existed {
 		e.spawnVerify(h)
-		raw, mErr := bencode.Marshal(*mi)
+		raw, mErr := marshalSessionCopy(h.T, mi)
 		if mErr != nil {
 			e.log.Warn("engine.session_metainfo_marshal_err", "info_hash", h.InfoHashHex(), "err", mErr)
 			raw = nil
@@ -234,6 +234,29 @@ func (e *Engine) AddTorrentMetaInfo(mi *metainfo.MetaInfo) (*Handle, error) {
 		e.persistSeedAdd(h, "metainfo", raw, "", "")
 	}
 	return h, nil
+}
+
+// marshalSessionCopy bencodes the metainfo persisted as the session's torrent
+// copy, with a fail-safe against the InfoBytes-omitempty trap: a caller-built
+// MetaInfo that populated only an Info struct (no InfoBytes) marshals WITHOUT
+// the "info" dict, so the session copy would fail metainfo.Load on every
+// restore and the torrent would re-add broken forever. When the caller's
+// metainfo carries no InfoBytes we backfill from the LIVE torrent's metainfo
+// (anacrolix's Torrent.Metainfo always populates InfoBytes once metadata is
+// known), so the persisted copy is always reloadable. If neither has InfoBytes
+// we still marshal (best effort); the callers degrade to raw=nil on a nil
+// result, which simply skips the copy.
+func marshalSessionCopy(t *torrent.Torrent, mi *metainfo.MetaInfo) ([]byte, error) {
+	if mi != nil && len(mi.InfoBytes) == 0 && t != nil {
+		live := t.Metainfo()
+		if len(live.InfoBytes) > 0 {
+			mi.InfoBytes = live.InfoBytes
+		}
+	}
+	if mi == nil {
+		return bencode.Marshal(metainfo.MetaInfo{})
+	}
+	return bencode.Marshal(*mi)
 }
 
 // AddTorrentMetaInfoSeedFrom adds a metainfo whose content already lives at

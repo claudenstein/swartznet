@@ -12,6 +12,10 @@ var (
 	ErrBadInfohash          = errors.New("infohash must be 40 hex characters")
 	ErrBloomNotConfigured   = errors.New("bloom filter not configured")
 	ErrTrackerNotConfigured = errors.New("reputation tracker not configured")
+	// ErrEngineClosed marks a confirm/flag against an already-torn-down engine
+	// (the daemon's shared path returns it when the engine is nil or closed).
+	// Mapped to 503 — a closed engine is "not available right now", never 500.
+	ErrEngineClosed = errors.New("engine closed")
 )
 
 func (s *Server) confirmFlagRoutes(mux *http.ServeMux) {
@@ -65,6 +69,8 @@ func writeConfirmFlagErr(w http.ResponseWriter, err error) {
 		http.Error(w, ErrBloomNotConfigured.Error(), http.StatusServiceUnavailable)
 	case errors.Is(err, ErrTrackerNotConfigured):
 		http.Error(w, ErrTrackerNotConfigured.Error(), http.StatusServiceUnavailable)
+	case errors.Is(err, ErrEngineClosed):
+		http.Error(w, ErrEngineClosed.Error(), http.StatusServiceUnavailable)
 	default:
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}

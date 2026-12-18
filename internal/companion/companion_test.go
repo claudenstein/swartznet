@@ -563,3 +563,71 @@ func mustGzipJSON(t *testing.T, js string) []byte {
 	}
 	return buf.Bytes()
 }
+
+// TestContentFingerprintOrderIndependent pins the N7 fix's core guarantee: the
+// corpus fingerprint is independent of torrent order (it must be, so a rebuild
+// that yields the same records in a different order reuses the timestamp).
+func TestContentFingerprintOrderIndependent(t *testing.T) {
+	rec := func(ih, name string) TorrentRecord {
+		return TorrentRecord{InfoHash: ih, Name: name, Size: 100}
+	}
+	a := CompanionIndex{Torrents: []TorrentRecord{rec("aa", "x"), rec("bb", "y"), rec("cc", "z")}}
+	b := CompanionIndex{Torrents: []TorrentRecord{rec("cc", "z"), rec("aa", "x"), rec("bb", "y")}}
+	if contentFingerprint(a) != contentFingerprint(b) {
+		t.Fatal("fingerprint depends on torrent order — not order-independent")
+	}
+	// A genuinely different corpus must (almost surely) fingerprint differently.
+	c := CompanionIndex{Torrents: []TorrentRecord{rec("aa", "x"), rec("bb", "y"), rec("dd", "w")}}
+	if contentFingerprint(a) == contentFingerprint(c) {
+		t.Fatal("different corpora produced the same fingerprint")
+	}
+}
+
+// TestContentFingerprintNoCancellation pins the specific N7 defect: the old
+// XOR combination cancelled two IDENTICAL per-torrent hashes to zero, so two
+// corpora differing only by a duplicated record could collide. Addition is
+// cancellation-free, so duplicating a record changes the fingerprint (and never
+// XOR-cancels to a false "unchanged").
+func TestContentFingerprintNoCancellation(t *testing.T) {
+	rec := func(ih, name string) TorrentRecord {
+		return TorrentRecord{InfoHash: ih, Name: name, Size: 100}
+	}
+	single := CompanionIndex{Torrents: []TorrentRecord{rec("aa", "x")}}
+	duped := CompanionIndex{Torrents: []TorrentRecord{rec("aa", "x"), rec("aa", "x")}}
+	if contentFingerprint(single) == contentFingerprint(duped) {
+		t.Fatal("duplicating a record did not change the fingerprint (XOR cancellation)")
+	}
+	// An empty corpus fingerprints as the zero accumulator (the identity), which
+	// is distinct from any non-empty corpus.
+	var empty CompanionIndex
+	if contentFingerprint(empty) != [32]byte{} {
+		t.Fatal("empty corpus should fingerprint as the zero accumulator")
+	}
+	if contentFingerprint(empty) == contentFingerprint(single) {
+		t.Fatal("empty and non-empty corpora collided")
+	}
+}
+
+// TestAddMod256Carry pins the 256-bit adder's carry propagation directly.
+func TestAddMod256Carry(t *testing.T) {
+	var acc [32]byte
+	acc[31] = 0xFF
+	h := [32]byte{}
+	h[31] = 0x01
+	addMod256(&acc, h)
+	if acc[31] != 0x00 {
+		t.Fatalf("low byte = %#x, want 0x00 (wrap)", acc[31])
+	}
+	// Carry must propagate: 0xFF + 0x01 at byte 31 wraps to 0x00 with a carry
+	// into byte 30. Seed byte 30 to 0xFF so the carry ripples, confirming the
+	// multi-precision add is correct end to end.
+	var acc2 [32]byte
+	acc2[30] = 0xFF
+	acc2[31] = 0xFF
+	h2 := [32]byte{}
+	h2[31] = 0x01
+	addMod256(&acc2, h2)
+	if acc2[31] != 0x00 || acc2[30] != 0x00 {
+		t.Fatalf("carry did not propagate: [%#x %#x], want [0x00 0x00]", acc2[30], acc2[31])
+	}
+}

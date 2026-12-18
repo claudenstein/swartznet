@@ -186,3 +186,32 @@ func TestPublishRouteEmptyPublisher(t *testing.T) {
 		t.Fatalf("publish doc = %+v", doc)
 	}
 }
+
+// TestSearchDefaultLimitMatchesClients pins the S10 limit-alignment fix: a
+// request that omits `limit` must default to 20 — the SAME default the CLI,
+// GUI, web UI, and indexer use — not the server's former 50. The collaborator
+// records the limit it was handed so the test asserts the value the SERVER
+// applied, not just the response shape.
+func TestSearchDefaultLimitMatchesClients(t *testing.T) {
+	t.Parallel()
+	var gotLimit int
+	addr := startSearchServer(t, Options{Search: func(p SearchParams) SearchResult {
+		gotLimit = p.Limit
+		return SearchResult{Local: LocalBlock{Hits: []LocalHit{}}}
+	}})
+	// Omit Limit entirely (zero value) → the server applies its default.
+	resp := postSearch(t, addr, SearchRequestBody{Q: "ubuntu"})
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if gotLimit != 20 {
+		t.Fatalf("server applied limit %d for an omitted-limit request, want 20 (aligned with CLI/GUI/web/indexer)", gotLimit)
+	}
+	// An explicit limit still passes through unchanged (and is clamped at max).
+	resp2 := postSearch(t, addr, SearchRequestBody{Q: "ubuntu", Limit: 33})
+	resp2.Body.Close()
+	if gotLimit != 33 {
+		t.Fatalf("explicit limit = %d, want 33 (pass-through)", gotLimit)
+	}
+}

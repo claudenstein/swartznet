@@ -8,8 +8,13 @@ import (
 
 const (
 	maxSearchQueryBytes = 1024
-	defaultSearchLimit  = 50
-	maxSearchLimit      = 500
+	// defaultSearchLimit is the limit applied when a request omits it. It is
+	// deliberately 20 — the SAME default the CLI (`search --limit`), the GUI,
+	// the web UI, and the indexer itself use — so "what happens when you omit
+	// limit" is one consistent answer across every surface (the server once
+	// defaulted to 50, a schema drift from the clients).
+	defaultSearchLimit = 20
+	maxSearchLimit     = 500
 )
 
 func (s *Server) searchRoutes(mux *http.ServeMux) {

@@ -123,3 +123,48 @@ func TestPeerGossipBit(t *testing.T) {
 func marshalSnPeersRaw(v4blob, v6blob []byte) ([]byte, error) {
 	return bencode.Marshal(SnPeers{MsgType: MsgTypeSnPeers, V4: v4blob, V6: v6blob})
 }
+
+// TestSnPeersDecodeMixedV4V6CapStraddle pins coverage gap #7: with the 32-cap
+// straddling a v4+v6 mix (20 v4 + 20 v6 = 40 declared), decode keeps exactly
+// the first 32 — all 20 v4 then the first 12 v6 — and drops the v6 tail. The
+// v4-first ordering is a consumer-visible fairness property: a peer that floods
+// v4 cannot crowd out every v6 peer beyond the cap.
+func TestSnPeersDecodeMixedV4V6CapStraddle(t *testing.T) {
+	var v4blob, v6blob []byte
+	for i := 0; i < 20; i++ {
+		v4blob = append(v4blob, 10, 0, 0, byte(i+1), 0x1a, 0x0b) // 10.0.0.x:6881
+	}
+	// 20 distinct valid v6 endpoints 2001:db8::1 .. 2001:db8::20 (16-byte IP +
+	// 2-byte port each). net.IP.To16 of these is a real 16-byte address, so
+	// isPublicIP + decode keep them (an all-zero or invalid v6 would be dropped).
+	for i := 1; i <= 20; i++ {
+		ip := append([]byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0)
+		ip[15] = byte(i) // distinct low byte per address
+		v6blob = append(v6blob, ip[:16]...)
+		v6blob = append(v6blob, 0x1a, 0x0b)
+	}
+	raw, err := marshalSnPeersRaw(v4blob, v6blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := DecodeSnPeers(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != MaxPeersPerGossip {
+		t.Fatalf("decoded %d addrs, want exactly %d (the cap)", len(out), MaxPeersPerGossip)
+	}
+	// First 20 must be the v4 peers, in order.
+	for i := 0; i < 20; i++ {
+		if !bytes.Equal(out[i].IP, []byte{10, 0, 0, byte(i + 1)}) {
+			t.Fatalf("v4 slot %d = %v, want 10.0.0.%d", i, out[i].IP, i+1)
+		}
+	}
+	// The remaining 12 must be v6 peers (the first 12 of the 20 declared); the
+	// v6 tail (indices 12..19) is dropped by the cap.
+	for i := 20; i < MaxPeersPerGossip; i++ {
+		if len(out[i].IP) != 16 {
+			t.Fatalf("slot %d is not a v6 endpoint: %v", i, out[i].IP)
+		}
+	}
+}

@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // TestSearchDirectJSONSchemaMatchesAPI is the regression for the two-schema bug:
@@ -207,5 +210,98 @@ func TestSearchAcceptsFlagsAfterQuery(t *testing.T) {
 	}
 	if _, ok := got["local"]; !ok {
 		t.Errorf("JSON envelope missing 'local': %s", stdout.String())
+	}
+}
+
+// TestSearchNoIndexDoesNotCreateIt pins the S8 fix: a read-only `search` against
+// a not-yet-existing index dir must report the empty result WITHOUT creating the
+// index directory as a side effect (a fresh machine's `swartznet search <query>`
+// used to build an empty Bleve index before saying "no results").
+func TestSearchNoIndexDoesNotCreateIt(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	idxDir := filepath.Join(base, "idx") // does NOT exist
+	var stdout, stderr bytes.Buffer
+	if code := cmdSearch([]string{"--index-dir", idxDir, "hello"}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	if _, err := os.Stat(idxDir); !os.IsNotExist(err) {
+		t.Fatalf("search created the index dir as a side effect (stat err=%v)", err)
+	}
+	if !strings.Contains(stdout.String(), "no local index yet") {
+		t.Fatalf("expected the no-local-index notice, got:\n%s", stdout.String())
+	}
+}
+
+// TestSearchDaemonUpRoutesViaAPIWithoutLockProbe pins the S9 fix: a plain
+// `search` (no --swarm/--dht/--signed-by) against a RUNNING daemon must route
+// through the API immediately — NOT first pay the 3s index-lock timeout. The
+// fake server answers /healthz (so daemonHealthy is true) and /search; the test
+// asserts the search hit is returned AND that the whole call finishes well under
+// the 3s lock-probe budget (a lock-probe-first implementation would stall).
+func TestSearchDaemonUpRoutesViaAPIWithoutLockProbe(t *testing.T) {
+	var healthHits, searchHits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/healthz":
+			atomic.AddInt32(&healthHits, 1)
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{"ok":true}`))
+		case "/search":
+			atomic.AddInt32(&searchHits, 1)
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{"local":{"total":1,"hits":[{"doc_type":"torrent","infohash":"` + strings.Repeat("ab", 20) + `","name":"Fast Book","size_bytes":10,"score":2}]}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	addr := strings.TrimPrefix(srv.URL, "http://")
+
+	// An index dir that DOES exist but would be locked-openable — the point is
+	// the daemon-up path must not even try to open it.
+	idxDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(idxDir, "index_meta.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	var stdout, stderr bytes.Buffer
+	code := cmdSearch([]string{"--api-addr", addr, "--index-dir", idxDir, "book"}, &stdout, &stderr)
+	elapsed := time.Since(start)
+
+	if code != exitOK {
+		t.Fatalf("exit = %d, stderr = %q", code, stderr.String())
+	}
+	if atomic.LoadInt32(&healthHits) == 0 {
+		t.Error("daemon health was never probed — the S9 pre-probe did not run")
+	}
+	if atomic.LoadInt32(&searchHits) == 0 {
+		t.Error("daemon /search was never called — the daemon-up path did not route via the API")
+	}
+	if !strings.Contains(stdout.String(), "Fast Book") {
+		t.Errorf("expected the API-rendered hit, got:\n%s", stdout.String())
+	}
+	// A lock-probe-first implementation would block ~3s here; assert it didn't.
+	if elapsed > 2*time.Second {
+		t.Errorf("search took %v — the 3s lock probe ran despite a healthy daemon", elapsed)
+	}
+}
+
+// TestDaemonHealthy pins the pre-probe helper directly.
+func TestDaemonHealthy(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	if !daemonHealthy(strings.TrimPrefix(srv.URL, "http://")) {
+		t.Error("daemonHealthy = false for a healthy server, want true")
+	}
+	if daemonHealthy("127.0.0.1:1") {
+		t.Error("daemonHealthy = true for an unreachable addr, want false")
+	}
+	if daemonHealthy("") {
+		t.Error("daemonHealthy = true for empty addr, want false")
 	}
 }

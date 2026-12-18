@@ -47,8 +47,23 @@ func (st *statusTab) pollLoop(ctx context.Context) {
 			// fyne.Do would block ALL rendering/input (the GLFW main loop drains
 			// the func-queue and draws in mutually-exclusive cases), freezing the
 			// whole GUI every 2s. Only the widget mutation goes on the UI thread.
+			//
+			// render() touches the engine + index, so a tick that fired just
+			// before onClose cancelled ctx must not run it against a daemon that
+			// is mid-teardown (anacrolix nil-panics once the client is closed).
+			// render() itself guards on the engine/index closed state; the extra
+			// ctx check inside fyne.Do keeps a late callback from posting to a
+			// drained Fyne queue after Quit.
+			if ctx.Err() != nil || (st.d.Eng != nil && st.d.Eng.IsClosed()) {
+				return
+			}
 			text := st.render()
-			fyne.Do(func() { st.body.SetText(text) })
+			fyne.Do(func() {
+				if ctx.Err() != nil {
+					return
+				}
+				st.body.SetText(text)
+			})
 		}
 	}
 }
@@ -61,7 +76,7 @@ func (st *statusTab) refresh() {
 
 func (st *statusTab) render() string {
 	e := st.d.Eng
-	if e == nil {
+	if e == nil || e.IsClosed() {
 		return "engine unavailable"
 	}
 	var b []string

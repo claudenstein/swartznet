@@ -429,6 +429,19 @@ func (e *Engine) Close() error {
 	return closeErr
 }
 
+// IsClosed reports whether Close has been called (the flag is set at the START
+// of teardown, before the anacrolix client is closed). GUI poll goroutines use
+// it to skip a refresh that would race daemon.Close() — a tick that fired just
+// before onClose cancelled the context can still call TorrentSnapshots()/Stats()
+// concurrently with teardown, and anacrolix nil-panics in BytesMissing()/Stats()
+// once the client is gone. Reading e.closed under e.mu is race-free with the
+// write in Close.
+func (e *Engine) IsClosed() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.closed
+}
+
 // Torrents returns a fresh slice of the current handles.
 func (e *Engine) Torrents() []*Handle {
 	e.mu.Lock()

@@ -169,6 +169,15 @@ func Default() Config {
 // ResolveShareRoot resolves the SwartzNet share root:
 // $XDG_DATA_HOME/swartznet, else $HOME/.local/share/swartznet, else the
 // relative ./swartznet-state as a last resort when no home is known.
+//
+// Per the XDG base-directory spec a RELATIVE $XDG_DATA_HOME is to be ignored
+// (the spec mandates absolute paths); we deliberately HONOR it anyway so an
+// operator who set a relative value still gets a stable, predictable root
+// rather than a silent fallback. The consequence is documented, not hidden: a
+// relative XDG_DATA_HOME (or the no-home last resort) resolves against the
+// process CWD, so a GUI launched from a different directory than the CLI gets a
+// different state root. Set an ABSOLUTE XDG_DATA_HOME (or the data-dir/index-dir
+// flags) when that matters.
 func ResolveShareRoot() string {
 	if x := os.Getenv("XDG_DATA_HOME"); x != "" {
 		return filepath.Join(x, "swartznet")

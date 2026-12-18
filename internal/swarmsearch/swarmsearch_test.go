@@ -12,14 +12,17 @@ import (
 
 func testLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
-// fakeSearcher returns a fixed hit set.
+// fakeSearcher returns a fixed hit set. lastLimit records the limit the
+// handler passed to the most recent SearchLocal call (for clamp assertions).
 type fakeSearcher struct {
-	total int
-	hits  []LocalHit
-	err   error
+	total     int
+	hits      []LocalHit
+	err       error
+	lastLimit int
 }
 
-func (f *fakeSearcher) SearchLocal(string, int) (int, []LocalHit, error) {
+func (f *fakeSearcher) SearchLocal(_ string, limit int) (int, []LocalHit, error) {
+	f.lastLimit = limit
 	return f.total, f.hits, f.err
 }
 

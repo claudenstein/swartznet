@@ -155,6 +155,17 @@ func (p *Protocol) sendReject(reply ReplyFunc, txid uint32, code int, reason str
 // non-hex / non-20-byte infohash is skipped. The freshness stamp T is emitted
 // only when AddedAt is non-zero (never the year-1 stamp — §6 defect b).
 //
+// Rank normalization (N2): the wire `rank` field is documented as "the
+// responder's score, 0-1000", but the local score is a raw, UNSCALED Bleve
+// relevance (BM25/TF-IDF routinely exceeds 1.0 and is unbounded). The naive
+// `int(Score*1000)` therefore saturated at the 1000 clamp for essentially every
+// real hit — making the field meaningless (every hit reads 1000, no relative
+// signal). We instead normalize the per-torrent score to [0,1000] across the
+// result set by the maximum score present, so the best hit maps to 1000 and the
+// rest scale proportionally — restoring the field's intended relative-ranking
+// meaning. A non-positive max (all scores ≤ 0) falls back to 0 for every hit.
+// The encode-side clampRank still guards the wire bound.
+//
 // caps enforces the node's OWN advertised sharing policy on the RESPONSE PAYLOAD,
 // not just against an explicit scope request (unsupportedScope). Otherwise a peer
 // sends scope="n" (or empty) — which unsupportedScope always accepts — and still
@@ -164,31 +175,40 @@ func (p *Protocol) sendReject(reply ReplyFunc, txid uint32, code int, reason str
 //     surfaced ONLY via content (revealing it leaks that its content matched).
 //   - !FileHits: strip the per-file path (FP) from any match that survives.
 func hitsToWire(hits []LocalHit, caps ltepwire.Sharing) []ltepwire.Hit {
-	byIH := make(map[string]*ltepwire.Hit)
+	// Pass 1: group every hit per infohash, preserving first-appearance order,
+	// recording each torrent's metadata + score, and tracking the maximum score
+	// across the whole set for rank normalization. Content matches are staged
+	// per infohash and attached in pass 2 (once we know which torrents survive).
+	type group struct {
+		ih      []byte
+		name    string
+		s, l    int
+		sz      int64
+		t       int64
+		score   float64
+		matches []ltepwire.FileMatch
+	}
+	byIH := make(map[string]*group)
 	hasName := make(map[string]bool)
 	var order []string
+	var maxScore float64
 	for _, h := range hits {
 		ih, err := hex.DecodeString(h.InfoHash)
 		if err != nil || len(ih) != 20 {
 			continue
 		}
-		w := byIH[h.InfoHash]
-		if w == nil {
+		g := byIH[h.InfoHash]
+		if g == nil {
 			var t int64
 			if !h.AddedAt.IsZero() {
 				t = h.AddedAt.Unix()
 			}
-			w = &ltepwire.Hit{
-				IH:   ih,
-				N:    h.Name,
-				S:    h.Seeders,
-				L:    h.Leechers,
-				Sz:   h.SizeBytes,
-				T:    t,
-				Rank: int(h.Score * 1000),
-			}
-			byIH[h.InfoHash] = w
+			g = &group{ih: ih, name: h.Name, s: h.Seeders, l: h.Leechers, sz: h.SizeBytes, t: t, score: h.Score}
+			byIH[h.InfoHash] = g
 			order = append(order, h.InfoHash)
+			if h.Score > maxScore {
+				maxScore = h.Score
+			}
 		}
 		if h.DocType == "content" {
 			if !caps.ContentHits {
@@ -198,22 +218,57 @@ func hitsToWire(hits []LocalHit, caps ltepwire.Sharing) []ltepwire.Hit {
 			if caps.FileHits {
 				fm.FP = h.FilePath // per-file path withheld unless FileHits
 			}
-			w.Matches = append(w.Matches, fm)
+			g.matches = append(g.matches, fm)
 		} else {
 			hasName[h.InfoHash] = true
 		}
 	}
+	// Pass 2: emit the surviving torrents in first-appearance order, with the
+	// rank normalized to [0,1000] by the maximum score (N2).
 	out := make([]ltepwire.Hit, 0, len(order))
 	for _, ih := range order {
+		g := byIH[ih]
+		if g == nil {
+			continue
+		}
 		// A torrent that surfaced ONLY via content (no name-level hit) is withheld
 		// entirely when ContentHits is off — otherwise its presence leaks that the
 		// withheld content matched the query.
 		if !caps.ContentHits && !hasName[ih] {
 			continue
 		}
-		out = append(out, *byIH[ih])
+		out = append(out, ltepwire.Hit{
+			IH:      g.ih,
+			N:       g.name,
+			S:       g.s,
+			L:       g.l,
+			Sz:      g.sz,
+			T:       g.t,
+			Rank:    normalizeRank(g.score, maxScore),
+			Matches: g.matches,
+		})
 	}
 	return out
+}
+
+// normalizeRank maps a raw local relevance score onto the wire's documented
+// 0-1000 rank band by the maximum score present in the result set, so the best
+// hit reads 1000 and the rest scale proportionally (the field's intended
+// relative-ranking meaning). A non-positive max (all scores ≤ 0, or an empty set)
+// yields 0 for every hit. The result is clamped to [0,1000] here AND again by
+// the encode-side clampRank, so the wire bound is doubly guarded.
+func normalizeRank(score, maxScore float64) int {
+	if maxScore <= 0 || score <= 0 {
+		return 0
+	}
+	r := int(score / maxScore * 1000)
+	if r < 0 {
+		return 0
+	}
+	if r > 1000 {
+		return 1000
+	}
+	return r
 }
 
 // handlePeerAnnounce records the remote's advertised services/version/pubkey

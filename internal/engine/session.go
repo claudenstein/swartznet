@@ -99,6 +99,12 @@ func (s *session) list() []sessionEntry {
 }
 
 // update upserts the entry for infoHash and saves.
+//
+// TEST-ONLY SURFACE: production write paths deliberately use updateExisting /
+// updateGuarded, which never resurrect an entry a concurrent RemoveTorrent
+// deleted. update's unconditional upsert survives solely as test scaffolding —
+// a future production caller here would reintroduce exactly the resurrection
+// bug those two guards were added to prevent. Do not call it from engine code.
 func (s *session) update(infoHash string, mut func(*sessionEntry)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

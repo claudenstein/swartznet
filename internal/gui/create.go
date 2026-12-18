@@ -2,6 +2,7 @@ package gui
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -105,6 +106,15 @@ func (dl *downloadsTab) showCreateDialog() {
 		if root == "" || out == "" {
 			dl.showErr(fmt.Errorf("both a source file/folder and an output .torrent path are required"))
 			return
+		}
+		// Cheap pre-flight: fail fast on a missing output directory BEFORE hashing
+		// the (possibly large) content, so a typo'd output path doesn't waste a
+		// long hash — parity with the HTTP create path (daemon.createTorrent).
+		if dir := filepath.Dir(out); dir != "" && dir != "." {
+			if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+				dl.showErr(fmt.Errorf("output directory does not exist: %s", dir))
+				return
+			}
 		}
 		opts := engine.CreateTorrentOptions{
 			Root:      root,
