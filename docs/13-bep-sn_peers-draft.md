@@ -86,7 +86,8 @@ Ports are big-endian. There is no `txid` (it is unsolicited gossip). At most
 - **The receiver decides what to do with the addresses.** The reference
   implementation hands them to its rendezvous swarms (via `Torrent.AddPeers`) and
   additionally applies IP-sanity filtering — rejecting loopback, unspecified,
-  link-local, and (by policy) private ranges — so a hostile gossip cannot steer
+  link-local, private, CGNAT (100.64/10), documentation, benchmarking, reserved
+  and NAT64/6to4 ranges — so a hostile gossip cannot steer
   it at internal hosts. Addresses are advisory: no address is dialed outside a
   swarm the node already participates in, and — critically — PEX-learned addresses
   are introduced only to PUBLIC (global/topic) rendezvous swarms, NEVER to a
@@ -100,7 +101,16 @@ Ports are big-endian. There is no `txid` (it is unsolicited gossip). At most
 periodically thereafter (the reference implementation: on a low-frequency timer).
 Receivers SHOULD rate-limit inbound `sn_peers` per peer and MUST bound the work a
 single frame can trigger (the 32-cap does this on the wire; deduplication against
-already-known peers does it downstream).
+already-known peers does it downstream). The reference implementation allows a
+burst of 10 frames per peer, then one per 2 s; excess frames are dropped and
+charged (`ScoreRateLimited`). Each address handed to the rendezvous swarms is
+remembered for 10 minutes (bounded set), so a repeated address is not
+re-introduced. A frame that arrives before the sender's `peer_announce` (frames
+are processed concurrently) is dropped without a charge.
+
+Known limit: the addresses a node gossips are the remote `ip:port` of its
+connections; for an inbound connection that port is ephemeral, so part of the
+gossip is not dialable. Receivers treat addresses as advisory (see above).
 
 ### Backwards compatibility
 

@@ -1,6 +1,7 @@
 package swarmsearch
 
 import (
+	"net"
 	"time"
 
 	"github.com/swartznet/swartznet/contracts/ltepwire"
@@ -75,10 +76,19 @@ func (p *Protocol) releaseAllSyncSessions(addr string) {
 	}
 }
 
-// registerSyncSessionIfUnderCap atomically checks the per-peer session cap and
-// registers, so concurrent sync_begin frames cannot both pass a separate check
-// and blow the cap (TOCTOU). A re-begin on the same txid replaces (not counted).
-func (p *Protocol) registerSyncSessionIfUnderCap(addr string, s *SyncSession, cap int) bool {
+type regResult int
+
+const (
+	regOK regResult = iota
+	regPeerCap
+	regGlobalCap
+)
+
+// registerSyncSessionIfUnderCap atomically checks the per-peer and global
+// session caps and registers, so concurrent sync_begin frames cannot both pass
+// a separate check and blow a cap (TOCTOU). A re-begin on the same txid
+// replaces (not counted).
+func (p *Protocol) registerSyncSessionIfUnderCap(addr string, s *SyncSession, cap int) regResult {
 	p.syncMu.Lock()
 	defer p.syncMu.Unlock()
 	m := p.syncSessions[addr]
@@ -93,7 +103,17 @@ func (p *Protocol) registerSyncSessionIfUnderCap(addr string, s *SyncSession, ca
 		}
 	}
 	if n >= cap {
-		return false
+		return regPeerCap
+	}
+	total := 0
+	for _, mm := range p.syncSessions {
+		total += len(mm)
+	}
+	if _, replacing := m[s.txid]; !replacing && total >= maxSyncSessionsGlobal {
+		if len(m) == 0 {
+			delete(p.syncSessions, addr)
+		}
+		return regGlobalCap
 	}
 	// A re-begin on the same txid replaces the incumbent — but STOP its pump
 	// first. Without this, the old session's runSyncPump goroutine is orphaned
@@ -104,7 +124,37 @@ func (p *Protocol) registerSyncSessionIfUnderCap(addr string, s *SyncSession, ca
 		incumbent.StopPump()
 	}
 	m[s.txid] = s
-	return true
+	return regOK
+}
+
+// syncSessionTotal counts live sessions across all peers.
+func (p *Protocol) syncSessionTotal() int {
+	p.syncMu.Lock()
+	defer p.syncMu.Unlock()
+	n := 0
+	for _, m := range p.syncSessions {
+		n += len(m)
+	}
+	return n
+}
+
+// sendSyncAborted tells the peer its sync_begin was refused.
+func (p *Protocol) sendSyncAborted(peerAddr string, txid uint32) {
+	tok, ok := p.peerToken(peerAddr)
+	if !ok {
+		return
+	}
+	if frame, e := ltepwire.EncodeSyncEnd(ltepwire.SyncEnd{TxID: txid, Status: ltepwire.SyncStatusAborted}); e == nil {
+		p.sendVia(tok, frame)
+	}
+}
+
+// hostOf strips the port from an "ip:port" peer address.
+func hostOf(addr string) string {
+	if h, _, err := net.SplitHostPort(addr); err == nil {
+		return h
+	}
+	return addr
 }
 
 // reapStaleSyncSessions lazily aborts sessions idle longer than
@@ -155,6 +205,13 @@ func (p *Protocol) peerHasReconciliation(addr string) bool {
 	return ok && ps.Services.Has(ltepwire.BitSetReconciliation)
 }
 
+func (p *Protocol) peerAnnounced(addr string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ps, ok := p.peers[addr]
+	return ok && ps.announced
+}
+
 func (p *Protocol) sendVia(token PeerToken, frame []byte) {
 	p.mu.Lock()
 	t := p.transport
@@ -171,6 +228,9 @@ func (p *Protocol) sendVia(token PeerToken, frame []byte) {
 // dispatched to the per-type handler.
 func (p *Protocol) handleSyncFrame(peerAddr string, payload []byte, reply ReplyFunc) {
 	if !p.peerHasReconciliation(peerAddr) {
+		if !p.peerAnnounced(peerAddr) {
+			return // arrived before the peer_announce that enables it (async dispatch)
+		}
 		p.ban.Add(peerAddr, ScoreUnexpectedMessage)
 		p.sendReject(reply, ltepwire.PeekTxID(payload), ltepwire.RejectUnsupportedScope, "sync_not_supported")
 		return
@@ -205,13 +265,18 @@ func (p *Protocol) onSyncBegin(peerAddr string, payload []byte) {
 	// Opening a session is the expensive verb (record snapshot + pump); throttle
 	// it on the shared per-peer token bucket so a peer cannot spin up unbounded
 	// reconciliation work.
-	if !p.limiter.Allow(peerAddr) {
+	// The per-IP bucket stops one host from multiplying its allowance across
+	// connections (each has its own ip:port key in p.limiter).
+	if !p.limiter.Allow(peerAddr) || !p.beginLimiter.Allow(hostOf(peerAddr)) {
 		p.ban.Add(peerAddr, ScoreRateLimited)
-		if tok, ok := p.peerToken(peerAddr); ok {
-			if frame, e := ltepwire.EncodeSyncEnd(ltepwire.SyncEnd{TxID: m.TxID, Status: ltepwire.SyncStatusAborted}); e == nil {
-				p.sendVia(tok, frame)
-			}
-		}
+		p.sendSyncAborted(peerAddr, m.TxID)
+		return
+	}
+	// Global cap on live sessions, checked BEFORE the (O(records)) snapshot: the
+	// per-peer cap alone lets many peers each hold sessions that burn CPU. Not
+	// charged: it is our capacity, not the peer's fault.
+	if p.syncSessionTotal() >= maxSyncSessionsGlobal {
+		p.sendSyncAborted(peerAddr, m.TxID)
 		return
 	}
 	// Snapshot the matching local records once for this session.
@@ -229,12 +294,13 @@ func (p *Protocol) onSyncBegin(peerAddr string, payload []byte) {
 		return
 	}
 	// Atomically enforce the per-peer session cap (TOCTOU-safe).
-	if !p.registerSyncSessionIfUnderCap(peerAddr, sess, MaxSyncSessionsPerPeer) {
-		tok, _ := p.peerToken(peerAddr)
-		if frame, e := ltepwire.EncodeSyncEnd(ltepwire.SyncEnd{TxID: m.TxID, Status: ltepwire.SyncStatusAborted}); e == nil {
-			p.sendVia(tok, frame)
-		}
+	switch p.registerSyncSessionIfUnderCap(peerAddr, sess, MaxSyncSessionsPerPeer) {
+	case regPeerCap:
+		p.sendSyncAborted(peerAddr, m.TxID)
 		p.ban.Add(peerAddr, ScoreUnexpectedMessage)
+		return
+	case regGlobalCap:
+		p.sendSyncAborted(peerAddr, m.TxID)
 		return
 	}
 
@@ -453,20 +519,40 @@ func (p *Protocol) endWithError(peerAddr string, sess *SyncSession, err error) {
 	p.releaseSyncSession(peerAddr, sess.txid)
 }
 
+// Record freshness window on ingest. A record dated far in the future would
+// outlive every age prune, and one older than the prune age is dropped on the
+// next hourly prune anyway. MaxRecordAge mirrors the engine's cache max age.
+const (
+	MaxRecordAge        = 30 * 24 * time.Hour
+	MaxRecordFutureSkew = 24 * time.Hour
+)
+
 // ingestSyncRecords verifies each record's signature and absorbs the good ones,
 // charging a bad signature (that record only) and observing each new publisher.
+// Records outside the freshness window are dropped uncharged (an honest peer's
+// clock or prune timing can differ), before the costlier signature check.
 func (p *Protocol) ingestSyncRecords(peerAddr string, recs []LocalRecord) {
 	p.mu.Lock()
 	sink := p.recordSink
 	obs := p.pubObserver
 	p.mu.Unlock()
+	now := p.now()
+	minT, maxT := now.Add(-MaxRecordAge).Unix(), now.Add(MaxRecordFutureSkew).Unix()
+	fsink, _ := sink.(ForeignSink)
 	seen := make(map[[32]byte]bool)
 	for _, r := range recs {
+		if r.T < minT || r.T > maxT {
+			continue
+		}
 		if err := r.Verify(); err != nil {
 			p.ban.Add(peerAddr, ScoreBadRecordSig)
 			continue
 		}
-		if sink != nil {
+		if fsink != nil {
+			if !fsink.AddForeign(r) {
+				continue // over quota / cache full of local records
+			}
+		} else if sink != nil {
 			sink.Add(r)
 		}
 		if obs != nil && !seen[r.Pk] {

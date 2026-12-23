@@ -214,6 +214,12 @@ func (s *SyncSession) ApplySymbols(m ltepwire.SyncSymbols) error {
 	if m.TxID != s.txid {
 		return ErrSyncTxID
 	}
+	if s.role == RoleResponder {
+		// A responder only produces symbols. Accepting inbound ones would let a
+		// peer feed the decoder (and buffer batches) of a session that never
+		// needs them.
+		return ErrSyncPhase
+	}
 	s.phase = PhaseSymbolsFlowing
 	if m.Index < s.symbolsIn {
 		return nil // stale/duplicate — idempotent drop
@@ -281,6 +287,16 @@ func (s *SyncSession) Converged() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.dec.Converged()
+}
+
+// Partial reports whether the responder ended its symbol stream (budget spent)
+// before the decoder resolved the difference: the diff is larger than the
+// symbol budget can carry (see docs/06, "Reconciliation capacity"), so the
+// result is incomplete and the caller should retry with a narrower filter.
+func (s *SyncSession) Partial() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.doneReceived && !s.dec.Converged()
 }
 
 // Finalized reports whether the initiator has fired its (once-only) convergence
@@ -370,16 +386,24 @@ func (s *SyncSession) BuildRecordsFrame(recs []LocalRecord, missing [][32]byte) 
 	if len(recs) > ltepwire.MaxRecordsPerMessage {
 		return ltepwire.SyncRecords{}, ErrSyncTooLarge
 	}
+	frameBytes := 32 * len(missing)
+	for _, r := range recs {
+		frameBytes += syncRecordWireSize(r)
+	}
+	// The responder honours the negotiated max_bytes (min of both sides) instead
+	// of streaming until the peer's own receive check aborts the session.
+	if s.role == RoleResponder && s.bytesOut+frameBytes > s.maxBytes {
+		return ltepwire.SyncRecords{}, ErrSyncBytesBudgetExceeded
+	}
+	s.bytesOut += frameBytes
 	wire := make([]ltepwire.SyncRecord, len(recs))
 	for i, r := range recs {
 		wire[i] = toWireRecord(r)
-		s.bytesOut += syncRecordWireSize(r)
 	}
 	miss := make([][]byte, len(missing))
 	for i, id := range missing {
 		b := id
 		miss[i] = b[:]
-		s.bytesOut += 32
 	}
 	s.phase = PhaseFulfilled
 	return ltepwire.SyncRecords{TxID: s.txid, Records: wire, Missing: miss}, nil
