@@ -81,7 +81,7 @@ func (e *SubtitleExtractor) Extract(r io.Reader, maxBytes int64) ([]Chunk, error
 		// ASS/SSA: dialogue is one "Dialogue: " line per event with the
 		// text as the 10th comma-separated field (the text itself may
 		// contain commas). There are no SRT timecodes to key on.
-		if rest, ok := strings.CutPrefix(line, "Dialogue:"); ok {
+		if rest, ok := strings.CutPrefix(line, "Dialogue:"); ok && strings.Count(rest, ",") >= 9 {
 			if f := strings.SplitN(rest, ",", 10); len(f) == 10 {
 				clean := assTag.ReplaceAllString(f[9], "")
 				clean = strings.NewReplacer(`\N`, "\n", `\n`, "\n", `\h`, " ").Replace(clean)

@@ -177,3 +177,21 @@ func TestSubtitle_ASSDialogueIndexed(t *testing.T) {
 		t.Errorf("text = %q", got)
 	}
 }
+
+// An SRT cue whose text merely starts with "Dialogue:" is not an ASS event
+// and must not be swallowed by the ASS branch.
+func TestSubtitleSRTLineStartingWithDialogue(t *testing.T) {
+	t.Parallel()
+	src := "1\n00:00:01,000 --> 00:00:02,000\nDialogue: a play, in three acts\n"
+	chunks, err := NewSubtitleExtractor().Extract(strings.NewReader(src), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all string
+	for _, c := range chunks {
+		all += c.Text
+	}
+	if !strings.Contains(all, "a play, in three acts") {
+		t.Fatalf("SRT cue text lost: %q", all)
+	}
+}
