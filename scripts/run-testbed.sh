@@ -145,9 +145,9 @@ if [[ ! -f "$BINARY" ]]; then
     BUILD_NEEDED=1
 else
     # Rebuild if any Go source is newer than the binary.
-    # find returns 0 even on no matches; we pipe to read to capture output.
-    NEWER=$( find "$REPO_ROOT/cmd/swartznet" "$REPO_ROOT/internal" \
-                  -name "*.go" -newer "$BINARY" 2>/dev/null | head -1 )
+    # -quit, not "| head -1": with pipefail, find dying of SIGPIPE ends the script.
+    NEWER=$( find "$REPO_ROOT/cmd/swartznet" "$REPO_ROOT/internal" "$REPO_ROOT/contracts" \
+                  "$REPO_ROOT/go.mod" -type f -newer "$BINARY" -print -quit )
     if [[ -n "$NEWER" ]]; then
         log "Source newer than binary ($NEWER); rebuilding."
         BUILD_NEEDED=1

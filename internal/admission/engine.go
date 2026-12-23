@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"time"
 )
 
 // AdmissionEngine is the deny-by-default publisher-admission gate. It
@@ -15,8 +16,13 @@ type AdmissionEngine struct {
 	policy Policy
 	rep    ReputationView // may be nil: no earned signal, gate stays closed
 	log    *slog.Logger
+	now    func() time.Time
 	state  *State
 }
+
+// MaxEndorsementAge is how long a stored endorsement counts. A live endorser renews
+// it on every connection.
+const MaxEndorsementAge = 30 * 24 * time.Hour
 
 // NewEngine constructs an admission engine. anchorHexes are the
 // configured trust anchors (64-char hex ed25519 pubkeys); each is
@@ -54,6 +60,7 @@ func NewEngine(policy Policy, rep ReputationView, anchorHexes []string, log *slo
 		policy: policy,
 		rep:    rep,
 		log:    log,
+		now:    time.Now,
 		state:  newState(anchorKeys),
 	}, nil
 }
@@ -95,7 +102,7 @@ func (e *AdmissionEngine) CandidateFromCrawl(cand [32]byte, sigValid bool) bool 
 // endorser vouches for exactly cands, as of time at. The caller has verified the
 // signature. The statement replaces the endorser's previous one, so dropping a key
 // withdraws the vote; one that is not newer is a replay and changes nothing. It
-// returns the listed keys that are admitted now, which takes EndorsementThreshold
+// returns the listed keys that this statement got admitted, which takes EndorsementThreshold
 // distinct STRONG endorsers or the key's own earned signal.
 func (e *AdmissionEngine) IngestEndorsements(endorser [32]byte, at int64, cands [][32]byte) [][32]byte {
 	if len(cands) > MaxEndorsedPerEndorser {
@@ -110,6 +117,9 @@ func (e *AdmissionEngine) IngestEndorsements(endorser [32]byte, at int64, cands 
 	}
 	var admitted [][32]byte
 	for _, c := range cands {
+		if s.IsAdmitted(c) {
+			continue // not news: the caller must not relabel or re-add it
+		}
 		if e.admit(Candidate{Pub: c, Label: "endorsed", Source: SourceEndorsement}) {
 			admitted = append(admitted, c)
 		}
@@ -219,8 +229,9 @@ func (e *AdmissionEngine) strongEndorsersLocked(cand [32]byte) int {
 		return 0
 	}
 	n := 0
+	oldest := e.now().Add(-MaxEndorsementAge).Unix()
 	for ep := range endorsers {
-		if earned(ep, e.rep) {
+		if e.state.statements[ep].at >= oldest && earned(ep, e.rep) {
 			n++
 		}
 	}

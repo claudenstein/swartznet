@@ -323,8 +323,10 @@ none, and `pk` alone proves nothing) and MUST NOT penalise it. A signature that
 does not verify is misbehaviour (`ScoreBadRecordSig`). A statement dated more
 than 30 days in the past or 1 day in the future is ignored without penalty,
 since clocks drift. A newer statement by the same key replaces the previous one
-completely, so leaving a key out withdraws it, and an old statement cannot be
-replayed over a newer one. What a receiver does with valid endorsements is local
+completely, so leaving a key out withdraws it, an empty signed list withdraws
+all, and an old statement cannot be replayed over a newer one the receiver still
+remembers (the 30-day limit bounds replays to a receiver that forgot it). A stored
+statement stops counting when it is 30 days old. What a receiver does with valid endorsements is local
 policy: the reference implementation counts only endorsers it already trusts
 (three of them admit a publisher). Sending the list reveals whom its author
 trusts, so it is off by default (`--endorse-trusted`).
@@ -399,8 +401,9 @@ reference implementation itself sends:
 
 - Record sync volume: 10 MiB per hour and per IP (IPv6: per /64), counting the
   sync frames of both directions, whoever opened the session. A `sync_begin`
-  over the limit gets `sync_end` `limit_exceeded`; a session that runs out
-  midway ends the same way. Neither is charged. The side that receives it keeps
+  over the limit gets `sync_end` `aborted`; a session that runs out midway ends
+  with `limit_exceeded`. Neither is charged. Peers behind one address share
+  the allowance, because a reconnection must not buy a new one. The side that receives it keeps
   the records it already has and treats the sync as partial.
 
 When the extension is offered: an implementation MUST NOT offer `sn_search` on a
@@ -408,7 +411,9 @@ torrent before it knows that the torrent is not private (BEP-27). A magnet has n
 metadata yet, so its first connections carry no `sn_search`. BEP-10 lets a peer
 offer an extension only in its first handshake, so once the metadata shows a
 public torrent the reference implementation closes and redials the connections
-whose peer had offered `sn_search`. It can redial only a peer that listens on the
+whose peer had offered `sn_search` or is another SwartzNet node by its handshake
+client name (`v`): two nodes that open the same magnet both hold the extension
+back. If such a node still lacks the metadata, it is redialed once more, 10 s later. It can redial only a peer that listens on the
 port it connected from; other peers get the extension on their next connection.
 
 Frames are dispatched one goroutine each, so a feature frame (`sn_peers`,

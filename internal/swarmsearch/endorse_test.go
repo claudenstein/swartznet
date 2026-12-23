@@ -102,18 +102,18 @@ func TestEndorsementSource(t *testing.T) {
 		pk   []byte
 		priv ed25519.PrivateKey
 		keys [][32]byte
-		want int
+		want int // -1: nothing attached
 	}{
 		{"capped", announced, priv, many, ltepwire.MaxEndorsedPerAnnounce},
 		{"not publishing", nil, priv, many, ltepwire.MaxEndorsedPerAnnounce},
 		{"empty", announced, priv, nil, 0},
-		{"foreign key", announced, other, many, 0},
-		{"no key", announced, nil, many, 0},
+		{"foreign key", announced, other, many, -1},
+		{"no key", announced, nil, many, -1},
 	} {
 		p, _ := endorsePeer(t)
 		pa := ltepwire.PeerAnnounce{Services: 1, Pk: tc.pk}
 		p.attachEndorsements(&pa, func() (ed25519.PrivateKey, [][32]byte) { return tc.priv, tc.keys })
-		if len(pa.Endorsed) != tc.want || ltepwire.VerifyEndorsements(pa) != (tc.want > 0) {
+		if len(pa.Endorsed) != max(tc.want, 0) || ltepwire.VerifyEndorsements(pa) != (tc.want >= 0) {
 			t.Errorf("%s: %d keys, verifies=%v", tc.name, len(pa.Endorsed), ltepwire.VerifyEndorsements(pa))
 		}
 	}

@@ -9,7 +9,8 @@ import (
 // with us per hour, both directions together, across all its connections.
 const DefaultSyncBytesPerHour = 10 << 20
 
-// maxBudgetHosts bounds the per-host map; past it new hosts share one entry.
+// maxBudgetHosts bounds the per-host map; past it the oldest window is dropped.
+// Whoever controls enough hosts to force that already has far more allowance.
 const maxBudgetHosts = 8192
 
 type hourUse struct {
@@ -36,6 +37,21 @@ func (p *Protocol) SetSyncBytesPerHour(n int) {
 	p.syncBytes.mu.Unlock()
 }
 
+// makeRoom drops every finished window, or the oldest one if all are live.
+func (b *byteBudget) makeRoom(now time.Time) {
+	oldest, at := "", now.Add(time.Hour)
+	for h, o := range b.hosts {
+		if now.Sub(o.start) >= time.Hour {
+			delete(b.hosts, h)
+		} else if o.start.Before(at) {
+			oldest, at = h, o.start
+		}
+	}
+	if len(b.hosts) >= maxBudgetHosts {
+		delete(b.hosts, oldest)
+	}
+}
+
 // take charges n bytes to host, or reports false (charging nothing) when they do
 // not fit. take(host, now, 0) asks whether anything is left.
 func (b *byteBudget) take(host string, now time.Time, n int) bool {
@@ -50,20 +66,10 @@ func (b *byteBudget) take(host string, now time.Time, n int) bool {
 			return true
 		}
 		if len(b.hosts) >= maxBudgetHosts {
-			for h, o := range b.hosts {
-				if now.Sub(o.start) >= time.Hour {
-					delete(b.hosts, h)
-				}
-			}
+			b.makeRoom(now)
 		}
-		if len(b.hosts) >= maxBudgetHosts {
-			host = "" // full of live hosts: the overflow shares one allowance
-			u = b.hosts[host]
-		}
-		if u == nil {
-			u = &hourUse{start: now}
-			b.hosts[host] = u
-		}
+		u = &hourUse{start: now}
+		b.hosts[host] = u
 	}
 	if now.Sub(u.start) >= time.Hour {
 		u.start, u.used = now, 0

@@ -40,7 +40,7 @@ func (b *admissionBridge) NotePublisherSeen(pub [32]byte) {
 	if b.lookup != nil {
 		b.lookup.NotePublisherSeen(pub)
 	}
-	if b.adm.CandidateFromCrawl(pub, true) {
+	if !b.adm.IsAdmitted(pub) && b.adm.CandidateFromCrawl(pub, true) {
 		b.admitted(pub, "known")
 	}
 }

@@ -26,7 +26,7 @@ func TestCreateNewKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Mode().Perm() != KeyFilePerms {
+	if runtime.GOOS != "windows" && st.Mode().Perm() != KeyFilePerms {
 		t.Fatalf("mode = %#o, want %#o", st.Mode().Perm(), KeyFilePerms)
 	}
 	if st.Size() != ed25519.PrivateKeySize {
@@ -284,7 +284,8 @@ func TestParentIsAFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := Load(filepath.Join(blocker, "identity.key"), true)
-	if err == nil || errors.Is(err, os.ErrNotExist) {
+	// Windows says "path not found" here, so there the create arm fails instead.
+	if err == nil || (runtime.GOOS != "windows" && errors.Is(err, os.ErrNotExist)) {
 		t.Fatalf("err = %v, want a non-ENOENT stat failure", err)
 	}
 }

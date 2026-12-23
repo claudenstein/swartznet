@@ -50,7 +50,7 @@ func TestValidateNeverTouchesIdentity(t *testing.T) {
 func TestResolveShareRoot(t *testing.T) {
 	t.Run("xdg wins", func(t *testing.T) {
 		t.Setenv("XDG_DATA_HOME", "/tmp/xdg-test")
-		if got := ResolveShareRoot(); got != "/tmp/xdg-test/swartznet" {
+		if got := ResolveShareRoot(); got != filepath.FromSlash("/tmp/xdg-test/swartznet") {
 			t.Fatalf("got %q", got)
 		}
 	})

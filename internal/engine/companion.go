@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/metainfo"
@@ -156,6 +155,9 @@ func (e *Engine) addCompanionInfoHash(ih metainfo.Hash) (*Handle, error) {
 	})
 	t, _, err := e.client.AddTorrentSpec(spec)
 	if err != nil {
+		if _, known := e.handles[ih]; !known {
+			e.deferred.unmarkPublic(ih)
+		}
 		e.mu.Unlock()
 		return nil, fmt.Errorf("engine: companion add: %w", err)
 	}
@@ -303,17 +305,13 @@ func (e *Engine) FetchCompanionTorrent(ctx context.Context, infohash [20]byte) (
 	if h.isCompanion() {
 		h.T.DownloadAll()
 	}
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
-	target := h.T.Files()[0]
-	for target.BytesCompleted() < target.Length() {
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-e.bgCtx.Done():
-			return "", errors.New("engine: closed")
-		case <-ticker.C:
-		}
+	// Complete, not "all bytes are in": only then is the data verified.
+	select {
+	case <-h.T.Complete().On():
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-e.bgCtx.Done():
+		return "", errors.New("engine: closed")
 	}
 	// BestName matches the filename anacrolix's default path maker joins under
 	// the fetch directory (see validateCompanionInfo), so the returned path is exactly
@@ -325,5 +323,7 @@ func (e *Engine) FetchCompanionTorrent(ctx context.Context, infohash [20]byte) (
 	if !h.isCompanion() {
 		dir = e.cfg.DataDir
 	}
-	return filepath.Join(dir, info.BestName()), nil
+	final := filepath.Join(dir, info.BestName())
+	e.settleFile(h, final, info.TotalLength())
+	return final, nil
 }

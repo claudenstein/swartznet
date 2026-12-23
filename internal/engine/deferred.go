@@ -3,6 +3,7 @@ package engine
 import (
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,10 +27,38 @@ type deferredConns struct {
 	// waiting maps a connection made too early, whose peer offers sn_search, to the
 	// address that peer can be dialed at.
 	waiting map[*torrent.PeerConn]*net.TCPAddr
+	// retried lists the peers already given their one later reconnection.
+	retried    map[retryKey]bool
+	retryDelay time.Duration
+}
+
+type retryKey struct {
+	ih   metainfo.Hash
+	addr string
+}
+
+const maxRetried = 4096
+
+// sameClient reports whether an extended handshake comes from another SwartzNet
+// node (the library names the main module there). Two nodes that opened the same
+// magnet both hold the extension back, so its absence alone proves nothing.
+func sameClient(v string) bool { return strings.Contains(strings.ToLower(v), "swartznet") }
+
+// retryOnce reports whether this peer may be reconnected later because it still
+// did not offer sn_search after we did; true once per torrent and address.
+func (d *deferredConns) retryOnce(ih metainfo.Hash, addr string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	k := retryKey{ih, addr}
+	if d.retried[k] || len(d.retried) >= maxRetried {
+		return false
+	}
+	d.retried[k] = true
+	return true
 }
 
 func newDeferredConns() *deferredConns {
-	return &deferredConns{public: make(map[metainfo.Hash]bool), waiting: make(map[*torrent.PeerConn]*net.TCPAddr)}
+	return &deferredConns{public: make(map[metainfo.Hash]bool), waiting: make(map[*torrent.PeerConn]*net.TCPAddr), retried: make(map[retryKey]bool), retryDelay: 10 * time.Second}
 }
 
 func (d *deferredConns) markPublic(ih metainfo.Hash) {
@@ -109,6 +138,19 @@ func redialAddr(remote string, listenPort int) *net.TCPAddr {
 func (e *Engine) reconnectDeferred(h *Handle) {
 	for pc, addr := range e.deferred.take(h.T) {
 		go e.reconnect(h, pc, addr)
+	}
+}
+
+// retryLater reconnects a SwartzNet peer that had no metadata yet when we met it;
+// by then it has probably fetched it, over this very connection.
+func (e *Engine) retryLater(ih metainfo.Hash, pc *torrent.PeerConn, addr *net.TCPAddr) {
+	select {
+	case <-e.bgCtx.Done():
+		return
+	case <-time.After(e.deferred.retryDelay):
+	}
+	if h, err := e.HandleByInfoHash(ih); err == nil && !h.isPrivate() && connListed(h.T, pc) {
+		e.reconnect(h, pc, addr)
 	}
 }
 

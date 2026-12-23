@@ -18,6 +18,7 @@ func TestFinishPartFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	e.Close() // the library renames these files too while it verifies them
 	final := filepath.Join(dir, "late.txt")
 	write := func(p, s string) {
 		t.Helper()

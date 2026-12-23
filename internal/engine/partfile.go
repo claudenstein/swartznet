@@ -31,13 +31,18 @@ func (e *Engine) finishPartFile(h *Handle, fileIndex int) {
 	if !filepath.IsLocal(rel) {
 		return
 	}
-	final := filepath.Join(e.cfg.DataDir, rel)
+	e.settleFile(h, filepath.Join(e.cfg.DataDir, rel), files[fileIndex].Length)
+}
+
+// settleFile waits until a completed file has its final name, renaming it if the
+// library did not. It returns at once when there is no complete ".part" for it.
+func (e *Engine) settleFile(h *Handle, final string, length int64) {
 	for try := 1; ; try++ {
 		if _, err := os.Lstat(final); err == nil {
 			return
 		}
 		st, err := os.Lstat(final + ".part")
-		if err != nil || !st.Mode().IsRegular() || st.Size() != files[fileIndex].Length {
+		if err != nil || !st.Mode().IsRegular() || st.Size() != length {
 			return
 		}
 		if err = os.Rename(final+".part", final); err == nil {

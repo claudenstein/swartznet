@@ -39,8 +39,8 @@ func SignEndorsements(pa *PeerAnnounce, priv ed25519.PrivateKey, t int64) error 
 }
 
 // VerifyEndorsements reports whether pa carries an endorsement list signed by
-// pa.Pk. A list the decoder had to truncate or clean no longer verifies.
+// pa.Pk. An empty signed list is valid: it withdraws everything. A list the decoder had to truncate or clean no longer verifies.
 func VerifyEndorsements(pa PeerAnnounce) bool {
-	return len(pa.Endorsed) > 0 && len(pa.Pk) == ed25519.PublicKeySize && len(pa.EndorsedSig) == ed25519.SignatureSize &&
+	return len(pa.Pk) == ed25519.PublicKeySize && len(pa.EndorsedSig) == ed25519.SignatureSize &&
 		ed25519.Verify(ed25519.PublicKey(pa.Pk), endorsePayload(pa.Pk, pa.EndorsedAt, pa.Endorsed), pa.EndorsedSig)
 }

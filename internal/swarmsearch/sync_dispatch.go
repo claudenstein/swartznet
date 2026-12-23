@@ -280,6 +280,12 @@ func (p *Protocol) peerToken(addr string) (PeerToken, bool) {
 	return PeerToken{}, false
 }
 
+// PeerCapable reports whether the peer at addr negotiated sn_search with us.
+func (p *Protocol) PeerCapable(addr string) bool {
+	_, ok := p.peerToken(addr)
+	return ok
+}
+
 func (p *Protocol) peerHasReconciliation(addr string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -574,13 +580,20 @@ func (p *Protocol) onSyncRecords(peerAddr string, payload []byte) {
 	sess.mu.Lock()
 	sess.touch()
 	sess.mu.Unlock()
+	// Charged before the session counts the records as answered: a refused frame
+	// must not look like a finished sync.
+	volume := 32 * len(m.Missing)
+	for _, w := range m.Records {
+		volume += syncRecordWireSize(LocalRecord{Kw: w.Kw})
+	}
+	if !p.syncBytes.take(netGroup(peerAddr), p.now(), volume) {
+		sess.markCut()
+		p.endWithError(peerAddr, sess, ErrSyncBytesBudgetExceeded)
+		return
+	}
 	recs, err := sess.ApplyRecords(m)
 	if err != nil {
 		p.endWithError(peerAddr, sess, err)
-		return
-	}
-	if !p.syncBytes.take(netGroup(peerAddr), p.now(), recordsVolume(recs, len(m.Missing))) {
-		p.endWithError(peerAddr, sess, ErrSyncBytesBudgetExceeded)
 		return
 	}
 	p.ingestSyncRecords(peerAddr, recs)
@@ -616,7 +629,9 @@ func (p *Protocol) initiatorConverge(peerAddr string, sess *SyncSession) {
 	if push := sess.RemovedRecords(); len(push) > 0 {
 		// Chunk the proactive push too — the same >MaxRecordsPerMessage silent
 		// drop applied here (initiatorConverge line dropped the whole push).
-		p.sendRecordsChunked(peerAddr, sess, push, nil, func(wire []byte) { p.sendVia(tok, wire) })
+		if !p.sendRecordsChunked(peerAddr, sess, push, nil, func(wire []byte) { p.sendVia(tok, wire) }) {
+			sess.markCut() // the peer did not get everything it lacks
+		}
 	}
 }
 

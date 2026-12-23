@@ -469,3 +469,12 @@ Each maps a SPEC §7 question to the default the architecture adopts. Full conte
   whether the torrent was private, so there is no bulk "mark all public".
 - **anacrolix file storage runs in `classic` mode**, not mmap (`internal/classicio`): mmap
   never closes a file. `TORRENT_STORAGE_DEFAULT_FILE_IO=mmap` restores it.
+- **Connections between two complete peers are kept if the peer speaks `sn_search`**
+  (`internal/engine/mutual.go`); all others are closed within 10 s, which the library did
+  at once. Found by testbed s7: reconnecting after a magnet's metadata often lands when
+  both sides are already complete, and the library's rule then left them with nobody to ask.
+- **Two nodes with the same magnet** recognise each other by the client name in the
+  extended handshake (the library puts the module path there; it is not hidden, not even
+  on private torrents, like any client's name).
+- **Shared addresses share the sync allowance.** A per-connection allowance would be
+  renewed by reconnecting.

@@ -158,7 +158,7 @@ func (p *Protocol) SyncWithPeer(ctx context.Context, addr string, filter ltepwir
 			if sess.Settled() {
 				return sess.Partial(), nil
 			}
-			if sess.EndStatus() == ltepwire.SyncStatusLimitExceeded {
+			if sess.outOfVolume() {
 				return true, nil // some records came through; ask for less next time
 			}
 			return false, ErrSyncEnded

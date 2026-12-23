@@ -113,3 +113,44 @@ func TestRedialAddr(t *testing.T) {
 		}
 	}
 }
+
+// Two nodes that open the same magnet hold the extension back from each other.
+// They still end up negotiating it once a third peer has given them the metadata,
+// whichever of the two gets it first: the dialer (which redials, and retries when
+// the other had no metadata yet) or the dialed one (which waits for the dialer).
+func TestTwoMagnetsEndUpNegotiating(t *testing.T) {
+	for _, first := range []int{0, 1} {
+		mi, _ := multiTorrent(t, "twomagnets", false)
+		ih := mi.HashInfoBytes()
+		nodes, hs := make([]*Engine, 2), make([]*Handle, 2)
+		for i := range nodes {
+			nodes[i], _ = seedEngine(t, time.Hour)
+			nodes[i].deferred.retryDelay = time.Second
+			h, err := nodes[i].AddInfoHash(ih)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hs[i] = h
+		}
+		if _, err := nodes[0].AddTrustedPeerEngine(ih, nodes[1]); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, 20*time.Second, "connected", func() bool { return len(hs[0].T.PeerConns()) > 0 && len(hs[1].T.PeerConns()) > 0 })
+		seed, _ := seedEngine(t, time.Hour)
+		addMeta(t, seed, mi)
+		if _, err := nodes[first].AddTrustedPeerEngine(ih, seed); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, 20*time.Second, "metadata from the third peer", func() bool { return hs[first].T.Info() != nil })
+		if first == 1 {
+			if _, err := nodes[0].AddTrustedPeerEngine(ih, seed); err != nil {
+				t.Fatal(err)
+			}
+			eventually(t, 20*time.Second, "metadata at the dialer", func() bool { return hs[0].T.Info() != nil })
+		}
+		_ = seed.Close() // from here on only the two of them can count as capable
+		eventually(t, 30*time.Second, "the two magnets to negotiate", func() bool {
+			return nodes[0].SwarmSearch().CapablePeerCount() > 0 && nodes[1].SwarmSearch().CapablePeerCount() > 0
+		})
+	}
+}

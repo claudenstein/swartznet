@@ -387,7 +387,7 @@ const MaxEndorsementAge = 30 * 24 * time.Hour
 // unsigned list (an older node) is ignored; a wrong signature is charged; a stale
 // or future date is only dropped, since an honest clock can be off.
 func (p *Protocol) noteEndorsements(addr string, endorser [32]byte, pa ltepwire.PeerAnnounce, sink EndorsementSink) {
-	if len(pa.Endorsed) == 0 || len(pa.EndorsedSig) == 0 {
+	if len(pa.EndorsedSig) == 0 {
 		return
 	}
 	now := p.now()

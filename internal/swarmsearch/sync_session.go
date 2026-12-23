@@ -61,6 +61,7 @@ type SyncSession struct {
 	bytesIn    int
 	bytesOut   int
 	recordsIn  int
+	cut        bool   // the hourly volume limit dropped records on our side
 	endStatus  string // status of the peer's sync_end, "" until it arrives
 	needSent   bool   // initiator: sync_need went out
 	needed     int    // ids it asked for
@@ -305,10 +306,26 @@ func (s *SyncSession) Converged() bool {
 // before the decoder resolved the difference: the diff is larger than the
 // symbol budget can carry (see docs/06, "Reconciliation capacity"), so the
 // result is incomplete and the caller should retry with a narrower filter.
+//
+// It is also true when the hourly volume limit dropped records on our side.
 func (s *SyncSession) Partial() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.doneReceived && !s.dec.Converged()
+	return s.cut || (s.doneReceived && !s.dec.Converged())
+}
+
+// markCut records that the hourly volume limit dropped records on our side.
+func (s *SyncSession) markCut() {
+	s.mu.Lock()
+	s.cut = true
+	s.mu.Unlock()
+}
+
+// outOfVolume reports whether either side ended the session for its limit.
+func (s *SyncSession) outOfVolume() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cut || s.endStatus == ltepwire.SyncStatusLimitExceeded
 }
 
 // Finalized reports whether the initiator has fired its (once-only) convergence
@@ -500,13 +517,6 @@ func (s *SyncSession) ApplyEnd(m ltepwire.SyncEnd) error {
 	s.phase = PhaseEnded
 	s.endStatus = m.Status
 	return nil
-}
-
-// EndStatus is the status of the peer's sync_end ("" before it arrives).
-func (s *SyncSession) EndStatus() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.endStatus
 }
 
 func toWireRecord(r LocalRecord) ltepwire.SyncRecord {

@@ -332,10 +332,11 @@ func (p *Protocol) sendAnnounce(tok PeerToken) {
 // attachEndorsements adds our signed endorsement list to an announce. A node that
 // does not publish announces no key; endorsing is an explicit opt-in to signing as
 // oneself, so the list then brings the key along. A key other than the announced one
-// could not be checked by the receiver, so nothing is attached.
+// could not be checked by the receiver, so nothing is attached. An empty list is
+// sent too: it withdraws what an earlier one said.
 func (p *Protocol) attachEndorsements(pa *ltepwire.PeerAnnounce, source EndorsementSource) {
 	priv, keys := source()
-	if len(keys) == 0 || len(priv) != ed25519.PrivateKeySize ||
+	if len(priv) != ed25519.PrivateKeySize ||
 		(len(pa.Pk) > 0 && !bytes.Equal(priv.Public().(ed25519.PublicKey), pa.Pk)) {
 		return
 	}

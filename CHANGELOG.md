@@ -21,9 +21,12 @@ format follows [Keep a Changelog][kac]; the project follows
 
 ### Fixed — follow-up to the full review (2026-12-23)
 
+- **Finished downloads stay searchable.** The BitTorrent library drops the connection between two peers that both have the whole torrent. It is now kept when the peer speaks `sn_search`, and still closed otherwise.
+- A companion index is read only once it is verified and has its final name; on Windows the fetch could fail.
+- Testbed: the driver could exit without running anything when many source files were newer than its binary.
 - **Files are closed when no longer in use.** Every file of every torrent stayed open until the program ended: on Windows the files of a removed torrent could not be deleted, elsewhere deleting them freed no disk space, and truncating a shared file could crash the node.
 - On Windows, a finished download that something else had open at that moment gets its final name shortly after, instead of staying `.part` until the next start.
-- Privacy: a magnet no longer reveals SwartzNet to its first peers before the metadata says whether the torrent is private. If it is public, those connections are reopened with search enabled.
+- Privacy: a magnet no longer offers the search extension to its first peers before the metadata says whether the torrent is private. If it is public, those connections are reopened with search enabled. (The client name is still in the BitTorrent handshake, as with any client.)
 - GUI on Windows: creating a torrent from a folder path ending in `/` no longer proposes a file called `.torrent` inside it.
 - The whole test suite now also runs on Windows and macOS.
 

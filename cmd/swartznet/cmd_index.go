@@ -28,7 +28,8 @@ func cmdIndex(args []string, stdout, stderr io.Writer) int {
                                privacy is unknown: you can find them, but they
                                are never shared with other nodes
   index <infohash> public      share a listed torrent (only if you know it is not
-                               from a private tracker; it cannot be taken back)
+                               from a private tracker; you can switch it to private
+                               later, but not recall what was already shared)
   index <infohash> private     never share it (final)`, `swartznet index unmarked`)
 	apiAddr := fs.String("api-addr", "localhost:7654", "address of the running swartznet HTTP API")
 	asJSON := fs.Bool("json", false, "emit JSON instead of text")

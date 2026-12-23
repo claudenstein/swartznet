@@ -2,6 +2,7 @@ package swarmsearch
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
@@ -30,16 +31,17 @@ func TestByteBudgetWindow(t *testing.T) {
 
 func TestByteBudgetBounded(t *testing.T) {
 	b, now := newByteBudget(10), time.Unix(1_000_000, 0)
+	b.take("first", now, 10)
 	for i := 0; i < maxBudgetHosts+100; i++ {
-		b.take(string(rune(i+256)), now, 1)
+		// A newcomer always gets its own allowance, however many hosts there are.
+		if !b.take(strconv.Itoa(i), now.Add(time.Second+time.Duration(i)), 10) {
+			t.Fatalf("host %d refused", i)
+		}
 	}
-	if len(b.hosts) > maxBudgetHosts+1 {
-		t.Fatalf("%d hosts kept", len(b.hosts))
+	if len(b.hosts) != maxBudgetHosts || b.hosts["first"] != nil {
+		t.Fatalf("%d hosts kept, oldest kept: %v", len(b.hosts), b.hosts["first"] != nil)
 	}
-	if b.take("yet another", now, 1) {
-		t.Fatal("overflow hosts do not share one allowance")
-	}
-	if !b.take("yet another", now.Add(2*time.Hour), 1) || len(b.hosts) > 2 {
+	if !b.take("yet another", now.Add(2*time.Hour), 1) || len(b.hosts) != 1 {
 		t.Fatalf("old hosts were not dropped (%d)", len(b.hosts))
 	}
 }
@@ -91,7 +93,10 @@ func TestSyncVolumeLimitsReceiver(t *testing.T) {
 	sp.a.SetSyncBytesPerHour(500)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_, _ = sp.a.SyncWithPeer(ctx, "B", ltepwire.SyncFilter{}, sp.ca, 0)
+	partial, err := sp.a.SyncWithPeer(ctx, "B", ltepwire.SyncFilter{}, sp.ca, 0)
+	if err != nil || !partial {
+		t.Fatalf("partial=%v err=%v: a sync that dropped records was reported complete", partial, err)
+	}
 	if n := sp.ca.Len(); n != 0 {
 		t.Fatalf("%d records accepted past the limit", n)
 	}
@@ -104,5 +109,21 @@ func TestSyncVolumeLimitsReceiver(t *testing.T) {
 	sp.a.syncBytes.take(netGroup("B"), time.Now(), 500)
 	if a := sp.a.nextSyncPeer(map[string]*syncHostState{}, time.Now(), time.Minute, false); a != "" {
 		t.Fatalf("picked %q with no volume left", a)
+	}
+}
+
+// The push of what the peer lacks counts too: cut short, the sync is partial.
+func TestSyncVolumeLimitsPush(t *testing.T) {
+	sp := newSyncPair(t)
+	for i := 0; i < 20; i++ {
+		sp.ca.Add(sp.mk("aonly", i))
+	}
+	sp.cb.Add(sp.mk("bonly", 1)) // a peer with no records at all ends the sync at once
+	sp.a.SetSyncBytesPerHour(500)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	partial, err := sp.a.SyncWithPeer(ctx, "B", ltepwire.SyncFilter{}, sp.ca, 0)
+	if err != nil || !partial || sp.cb.Len() != 1 {
+		t.Fatalf("partial=%v err=%v, peer has %d records", partial, err, sp.cb.Len())
 	}
 }

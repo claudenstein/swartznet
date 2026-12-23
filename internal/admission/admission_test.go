@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // pubkeyBytes derives a distinct 32-byte pubkey from a label via
@@ -527,13 +528,14 @@ func endorse(e *AdmissionEngine, endorser, cand [32]byte) bool {
 	e.state.mu.Lock()
 	old := e.state.statements[endorser]
 	e.state.mu.Unlock()
-	e.IngestEndorsements(endorser, old.at+1, append(append([][32]byte(nil), old.cands...), cand))
+	e.IngestEndorsements(endorser, max(old.at, time.Now().Unix())+1, append(append([][32]byte(nil), old.cands...), cand))
 	return e.IsAdmitted(cand)
 }
 
 // A statement replaces the previous one: a withdrawn vote stops counting, and
 // replaying the old statement does not bring it back.
 func TestEndorsementWithdrawnAndReplayed(t *testing.T) {
+	t0 := time.Now().Unix()
 	rep := newFakeRep()
 	e := newEngine(t, DefaultPolicy(), rep)
 	cand := pubkeyBytes("cand")
@@ -542,21 +544,22 @@ func TestEndorsementWithdrawnAndReplayed(t *testing.T) {
 		es[i] = pubkeyBytes("strong" + string(rune('a'+i)))
 		rep.setScore(es[i], 0.9)
 	}
-	e.IngestEndorsements(es[0], 10, [][32]byte{cand})
-	e.IngestEndorsements(es[1], 10, [][32]byte{cand})
-	e.IngestEndorsements(es[0], 20, nil)              // withdrawn
-	e.IngestEndorsements(es[0], 10, [][32]byte{cand}) // replay
-	e.IngestEndorsements(es[0], 20, [][32]byte{cand}) // same date: also a replay
-	if got := e.IngestEndorsements(es[2], 10, [][32]byte{cand}); len(got) != 0 || e.IsAdmitted(cand) {
+	e.IngestEndorsements(es[0], t0+10, [][32]byte{cand})
+	e.IngestEndorsements(es[1], t0+10, [][32]byte{cand})
+	e.IngestEndorsements(es[0], t0+20, nil)              // withdrawn
+	e.IngestEndorsements(es[0], t0+10, [][32]byte{cand}) // replay
+	e.IngestEndorsements(es[0], t0+20, [][32]byte{cand}) // same date: also a replay
+	if got := e.IngestEndorsements(es[2], t0+10, [][32]byte{cand}); len(got) != 0 || e.IsAdmitted(cand) {
 		t.Fatal("a withdrawn endorsement still counted")
 	}
-	if got := e.IngestEndorsements(es[0], 21, [][32]byte{cand}); len(got) != 1 || got[0] != cand {
+	if got := e.IngestEndorsements(es[0], t0+21, [][32]byte{cand}); len(got) != 1 || got[0] != cand {
 		t.Fatalf("admitted = %v, want the candidate", got)
 	}
 }
 
 // Free keys cannot grow the state without bound, nor keep a strong endorser out.
 func TestEndorsementStateBounded(t *testing.T) {
+	t0 := time.Now().Unix()
 	rep := newFakeRep()
 	e := newEngine(t, DefaultPolicy(), rep)
 	key := func(kind byte, n int) (k [32]byte) { k[0], k[1], k[2], k[3] = kind, byte(n), byte(n>>8), 1; return k }
@@ -565,7 +568,7 @@ func TestEndorsementStateBounded(t *testing.T) {
 		for j := 0; j < 30; j++ {
 			many = append(many, key(byte(100+j), i))
 		}
-		e.IngestEndorsements(key(1, i), 1, many)
+		e.IngestEndorsements(key(1, i), t0+1, many)
 		e.CandidateFromCrawl(key(2, i), true)
 	}
 	if n := len(e.state.statements); n != MaxEndorsers {
@@ -580,12 +583,40 @@ func TestEndorsementStateBounded(t *testing.T) {
 	cand := key(3, 0)
 	for i := 0; i < 3; i++ {
 		rep.setScore(key(4, i), 0.9)
-		e.IngestEndorsements(key(4, i), 1, [][32]byte{cand})
+		e.IngestEndorsements(key(4, i), t0+1, [][32]byte{cand})
 	}
 	if !e.IsAdmitted(cand) {
 		t.Fatal("strong endorsers found no room in a table full of weak ones")
 	}
 	if n := len(e.state.statements); n != MaxEndorsers {
 		t.Fatalf("%d endorsers stored after eviction", n)
+	}
+}
+
+// A vote stops counting after MaxEndorsementAge, and a key that is already
+// admitted is not reported again, whoever endorses it.
+func TestEndorsementExpiryAndRepeat(t *testing.T) {
+	es, cand := [][32]byte{pubkeyBytes("x1"), pubkeyBytes("x2"), pubkeyBytes("x3")}, pubkeyBytes("xc")
+	rep := newFakeRep()
+	for _, k := range es {
+		rep.setScore(k, 0.9)
+	}
+	e, err := NewEngine(DefaultPolicy(), rep, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	e.now = func() time.Time { return now }
+	e.IngestEndorsements(es[0], now.Unix(), [][32]byte{cand})
+	now = now.Add(MaxEndorsementAge + time.Hour)
+	e.IngestEndorsements(es[1], now.Unix(), [][32]byte{cand})
+	if got := e.IngestEndorsements(es[2], now.Unix(), [][32]byte{cand}); len(got) != 0 {
+		t.Fatal("an expired vote was counted")
+	}
+	if got := e.IngestEndorsements(es[0], now.Unix(), [][32]byte{cand}); len(got) != 1 {
+		t.Fatal("a renewed vote was not counted")
+	}
+	if got := e.IngestEndorsements(pubkeyBytes("stranger"), now.Unix(), [][32]byte{cand}); len(got) != 0 {
+		t.Fatal("an admitted key was reported again")
 	}
 }

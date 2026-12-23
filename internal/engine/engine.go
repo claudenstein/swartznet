@@ -13,6 +13,7 @@ import (
 	_ "github.com/swartznet/swartznet/internal/classicio" // before anacrolix/torrent/storage
 	"log/slog"
 	"math"
+	"net"
 	"sync"
 	"time"
 
@@ -164,6 +165,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*Engine, err
 
 	tc := torrent.NewDefaultClientConfig()
 	tc.DataDir = cfg.DataDir
+	tc.DropMutuallyCompletePeers = false // runMutualSweep decides instead
 	tc.ListenPort = cfg.ListenPort
 	if cfg.ListenHost != "" {
 		host := cfg.ListenHost
@@ -232,6 +234,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*Engine, err
 	deferred := newDeferredConns()
 	// Set once the engine exists; the callbacks only run after a torrent is added.
 	onLateDeferred := func(metainfo.Hash) {}
+	onLatePeer := func(metainfo.Hash, *torrent.PeerConn, *net.TCPAddr) {}
 
 	// PeerConnAdded: advertise sn_search in OUR outbound m dict + record the
 	// conn. A vanilla peer just sees an ignorable name it does not list back.
@@ -252,7 +255,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*Engine, err
 	tc.Callbacks.ReadExtendedHandshake = func(pc *torrent.PeerConn, hs *pp.ExtendedHandshakeMessage) {
 		id := hs.M[extName]
 		if !peers.has(pc) {
-			if addr := redialAddr(pc.RemoteAddr.String(), hs.Port); id != 0 && addr != nil && !connPrivate(pc) {
+			if addr := redialAddr(pc.RemoteAddr.String(), hs.Port); (id != 0 || sameClient(hs.V)) && addr != nil && !connPrivate(pc) {
 				deferred.wait(pc, addr)
 				// Metadata that arrived between the two callbacks: autoIndex may already
 				// have collected the waiting connections.
@@ -261,6 +264,11 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*Engine, err
 				}
 			}
 			return
+		}
+		if t := pc.Torrent(); id == 0 && sameClient(hs.V) && t != nil && t.Info() != nil {
+			if addr := redialAddr(pc.RemoteAddr.String(), hs.Port); addr != nil && deferred.retryOnce(t.InfoHash(), addr.String()) {
+				onLatePeer(t.InfoHash(), pc, addr)
+			}
 		}
 		swarm.OnRemoteHandshake(pc.RemoteAddr.String(), id != 0, int(id))
 	}
@@ -332,6 +340,9 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*Engine, err
 		deferred:   deferred,
 		recCache:   recCache,
 	}
+	onLatePeer = func(ih metainfo.Hash, pc *torrent.PeerConn, addr *net.TCPAddr) { // likewise
+		go e.retryLater(ih, pc, addr)
+	}
 	onLateDeferred = func(ih metainfo.Hash) { // called with the client lock held
 		go func() {
 			if h, err := e.HandleByInfoHash(ih); err == nil {
@@ -391,6 +402,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*Engine, err
 	}
 
 	go e.runIndexRescan()
+	go e.runMutualSweep()
 	e.ckptWG.Add(1)
 	go e.runReputationCheckpoint()
 	go e.runRecordPrune()
