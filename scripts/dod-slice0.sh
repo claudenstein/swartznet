@@ -1,7 +1,8 @@
 #!/bin/bash
 # Slice 0 Definition-of-Done: drive the real dist/swartznet binary.
 set -u
-BIN=/home/kartofel/Claude/swartznet/dist/swartznet
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BIN="$ROOT/dist/swartznet"
 WORK=$(mktemp -d)
 # Hermetic XDG root: identity auto-creation (Slice 1+) follows the default
 # path and must never touch the operator's real ~/.local/share/swartznet.
@@ -15,7 +16,10 @@ check() { # check <desc> <expr...>
 }
 
 # --- CLI basics -------------------------------------------------------------
-out=$("$BIN" version); [ "$out" = "swartznet v0.9.0-dev" ] && ok "version output" || fail "version output: $out"
+# The version string moves with every bump: pin its shape, and make /healthz
+# agree with the CLI instead of hard-coding a literal that goes stale.
+out=$("$BIN" version); VER=${out#swartznet }
+echo "$out" | grep -Eq '^swartznet v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' && ok "version output" || fail "version output: $out"
 "$BIN" help | grep -q "SWARTZNET_LOG" && ok "help documents SWARTZNET_LOG" || fail "help documents SWARTZNET_LOG"
 "$BIN" help | grep -q "SWARTZNET_UNSAFE" && ok "help documents SWARTZNET_UNSAFE" || fail "help documents SWARTZNET_UNSAFE"
 "$BIN" wat >/dev/null 2>"$WORK/unk.err"; [ $? -eq 2 ] && ok "unknown command exit 2" || fail "unknown command exit 2"
@@ -57,7 +61,7 @@ CT=$(curl -s -o /dev/null -w '%{content_type}' "http://$ADDR/status")
 
 # healthz
 curl -s "http://$ADDR/healthz" | grep -q '"ok":true' && ok "/healthz ok" || fail "/healthz ok"
-curl -s "http://$ADDR/healthz" | grep -q '"version":"v0.9.0-dev"' && ok "/healthz version" || fail "/healthz version"
+curl -s "http://$ADDR/healthz" | grep -q "\"version\":\"$VER\"" && ok "/healthz version" || fail "/healthz version"
 
 # thin-client status agrees with curl
 "$BIN" status --api-addr "$ADDR" >"$WORK/st.txt" 2>"$WORK/st.err"

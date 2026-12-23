@@ -4,7 +4,7 @@
 # Go gates run here; the HTTP swarm surface (§5.9 inline error, /status counts)
 # is driven against the real dist/swartznet binary. Cumulative with dod0..6.
 set -u
-ROOT=/home/kartofel/Claude/swartznet
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$ROOT/dist/swartznet"
 GO=/usr/local/go/bin/go
 WORK=$(mktemp -d)
@@ -23,9 +23,7 @@ wait_status() { for i in $(seq 1 100); do curl -s "http://$1/status" >/dev/null 
 # Part 1 — the wire gates (Go, run under -race)
 # ======================================================================
 cd "$ROOT"
-run_go() { # <name> <pkg> <run-regexp>
-  if $GO test -race "$2" -run "$3" -count=1 >"$WORK/$1.log" 2>&1; then ok "$4"; else fail "$4 — $(tail -3 "$WORK/$1.log")"; fi
-}
+. "$ROOT/scripts/dod-lib.sh"
 run_go codec ./contracts/ltepwire/ 'TestEnvelopeGoldenVectors|TestZeroAndNegativeTimestampOmitted|TestHitNameTruncated|TestEndorsedCapAsymmetric' \
   "wire codec golden vectors + §6 fixes (zero-t omitted, name truncated, endorsed cap)"
 run_go handler ./internal/swarmsearch/ 'TestScopeRejectCode2|TestShareLocalOneFailsClosed|TestBadShapeQueryCharged|TestResultFromUnaskedPeerCharged|TestNoAnnounceStillAnswered|TestVanillaPeerNeverQueried' \

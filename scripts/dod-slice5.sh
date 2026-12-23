@@ -3,7 +3,7 @@
 # confirm/flag path — exercised against the real dist/swartznet binary.
 # Cumulative with dod-slice0..4.
 set -u
-ROOT=/home/kartofel/Claude/swartznet
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$ROOT/dist/swartznet"
 GOLDEN="$ROOT/internal/reputation/testdata/known-good.bloom"
 WORK=$(mktemp -d)

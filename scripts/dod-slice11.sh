@@ -5,7 +5,7 @@
 # (Fyne test driver, run -race); the GUI binary itself is built via
 # build-gui.sh and smoke-run. Cumulative with dod-slice0..10.
 set -u
-ROOT=/home/kartofel/Claude/swartznet
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 GO=/usr/local/go/bin/go
 GUI="$ROOT/dist/swartznet-gui-dev-linux-amd64"
 WORK=$(mktemp -d)
@@ -15,13 +15,13 @@ fail() { FAIL=$((FAIL+1)); echo "FAIL - $1"; }
 trap 'rm -rf "$WORK"' EXIT INT TERM
 
 cd "$ROOT"
-run_go() { if $GO test -race "$2" -run "$3" -count=1 >"$WORK/$1.log" 2>&1; then ok "$4"; else fail "$4 — $(tail -4 "$WORK/$1.log")"; fi; }
+. "$ROOT/scripts/dod-lib.sh"
 
 # ======================================================================
 # Part 1 — GUI presentation logic + shared search path (Go gates, -race)
 # ======================================================================
 run_go gui ./internal/gui/ \
-  'TestSearchRendersPerLayerCards|TestSearchLayerErrorRendersInline|TestSearchLayersGatedOnChecks|TestAboutLicenseIsApache|TestParseSearchLimit' \
+  'TestSearchRendersPerLayerCards|TestSearchLayerErrorRendersInline|TestSearchLayersRenderWhatWasQueried|TestAboutLicenseIsApache|TestParseSearchLimit' \
   "GUI: per-layer L/S/D cards from the shared searchmux.Result, inline layer errors, layer gating, Apache-2.0 About, strict limit parse"
 run_go dsearch ./internal/daemon/ 'TestDaemonSearchLocalLayer' \
   "Daemon.Search — the ONE fan-out the GUI + HTTP API share (Local hits, unrequested layers stay nil)"

@@ -15,8 +15,14 @@ permissions:
   contents: write  # needed to create the GitHub Release + upload assets
 
 jobs:
+  # A tag must not publish binaries for a commit whose tests fail.
+  test:
+    name: Tests must pass first
+    uses: ./.github/workflows/test.yml
+
   build-cli:
     name: CLI binaries (5 platforms, pure Go)
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -39,6 +45,7 @@ jobs:
 
   build-gui-linux:
     name: GUI (linux-amd64)
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -74,6 +81,7 @@ jobs:
     # clang — which on arm64 Macs ships with full x86_64
     # cross-support out of the box.
     name: GUI (darwin amd64 + arm64)
+    needs: test
     runs-on: macos-latest   # arm64 since 2024
     steps:
       - uses: actions/checkout@v4
@@ -111,6 +119,7 @@ jobs:
 
   build-gui-windows:
     name: GUI (windows-amd64)
+    needs: test
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

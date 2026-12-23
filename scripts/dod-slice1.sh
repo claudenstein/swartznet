@@ -2,7 +2,8 @@
 # Slice 1 Definition-of-Done: persistent identity, driven against the real
 # dist/swartznet binary. Cumulative with scripts/dod-slice0.sh.
 set -u
-BIN=/home/kartofel/Claude/swartznet/dist/swartznet
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BIN="$ROOT/dist/swartznet"
 WORK=$(mktemp -d)
 export XDG_DATA_HOME="$WORK/xdg"
 KEY="$XDG_DATA_HOME/swartznet/identity.key"

@@ -2,7 +2,8 @@
 # Slice 4 Definition-of-Done: Layer L (local full-text search) against the
 # real dist/swartznet binary. Cumulative with dod-slice0/1/2/3.
 set -u
-BIN=/home/kartofel/Claude/swartznet/dist/swartznet
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BIN="$ROOT/dist/swartznet"
 WORK=$(mktemp -d)
 export XDG_DATA_HOME="$WORK/xdg"
 PASS=0; FAIL=0
