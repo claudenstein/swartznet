@@ -1,10 +1,13 @@
 package engine
 
 import (
+	"errors"
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/anacrolix/torrent/metainfo"
@@ -56,9 +59,15 @@ func (f *fakeSeeder) DropCompanionTorrent(ih [20]byte) error {
 	return nil
 }
 
-type fakePutter struct{ got dhtschema.PPMIValue }
+type fakePutter struct {
+	got dhtschema.PPMIValue
+	err error
+}
 
 func (f *fakePutter) PutPPMI(_ context.Context, v dhtschema.PPMIValue) error {
+	if f.err != nil {
+		return f.err
+	}
 	f.got = v
 	return nil
 }
@@ -80,7 +89,7 @@ func TestAggTreePublisherWritesSeedsPuts(t *testing.T) {
 	}
 
 	// The bytes were written to the companion dir.
-	onDisk, err := os.ReadFile(filepath.Join(dir, name))
+	onDisk, err := os.ReadFile(seeder.seededPath)
 	if err != nil {
 		t.Fatalf("tree not written: %v", err)
 	}
@@ -98,8 +107,8 @@ func TestAggTreePublisherWritesSeedsPuts(t *testing.T) {
 	if string(putter.got.Commit) != string(fp[:]) {
 		t.Error("PPMI commit != tree fingerprint")
 	}
-	if seeder.seededPath != filepath.Join(dir, name) {
-		t.Errorf("seeded from %q, want %q", seeder.seededPath, filepath.Join(dir, name))
+	if filepath.Base(seeder.seededPath) != name || !strings.HasPrefix(seeder.seededPath, dir) {
+		t.Errorf("seeded from %q, want a file named %q under %q", seeder.seededPath, name, dir)
 	}
 	// First publish drops nothing (no previous seed).
 	if len(seeder.dropped) != 0 {
@@ -232,5 +241,43 @@ func TestAggTreeResolverFetchesAndVerifies(t *testing.T) {
 	}
 	if ff.got != ([20]byte{}) {
 		t.Error("fetch attempted despite a malformed pointer")
+	}
+}
+
+// A failed pointer put must leave the snapshot the live pointer still names
+// seeded, with its file intact.
+func TestAggTreePublisherKeepsAdvertisedTreeWhenPutFails(t *testing.T) {
+	t.Parallel()
+	seeder, putter := &fakeSeeder{}, &fakePutter{}
+	p := &aggTreePublisher{seeder: seeder, putter: putter, dir: t.TempDir()}
+	const name = "tree.snagg"
+	data1, fp1 := buildAggTestTree(t)
+	if err := p.PublishTree(context.Background(), name, data1, fp1); err != nil {
+		t.Fatal(err)
+	}
+	path1, ih1 := seeder.seededPath, seeder.seededMI.HashInfoBytes()
+
+	data2, fp2 := buildAggTestTree(t)
+	putter.err = errors.New("offline")
+	if err := p.PublishTree(context.Background(), name, data2, fp2); err == nil {
+		t.Fatal("put failure not reported")
+	}
+	ih2 := seeder.seededMI.HashInfoBytes()
+	if len(seeder.dropped) != 1 || seeder.dropped[0] != ih2 {
+		t.Fatalf("dropped %x, want only the unadvertised %x", seeder.dropped, ih2)
+	}
+	if got, err := os.ReadFile(path1); err != nil || !bytes.Equal(got, data1) {
+		t.Fatalf("file behind the advertised tree changed (err %v)", err)
+	}
+
+	putter.err = nil
+	if err := p.PublishTree(context.Background(), name, data2, fp2); err != nil {
+		t.Fatal(err)
+	}
+	if len(seeder.dropped) != 2 || seeder.dropped[1] != ih1 {
+		t.Fatalf("dropped %x, want the superseded %x last", seeder.dropped, ih1)
+	}
+	if _, err := os.Stat(path1); !os.IsNotExist(err) {
+		t.Errorf("superseded tree file left behind (err %v)", err)
 	}
 }

@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/swartznet/swartznet/internal/engine"
+
+	"github.com/anacrolix/torrent"
 )
 
 func waitFor(t *testing.T, timeout time.Duration, what string, cond func() bool) {
@@ -363,17 +365,17 @@ func TestResumeOverCapStopsDownloading(t *testing.T) {
 	waitFor(t, 5*time.Second, "A queued after resume over full cap", func() bool {
 		return snapQueued(node.Eng, hA.InfoHashHex())
 	})
-	// The load-bearing assertion: A's priorities are back to none, so it
-	// cannot transfer from the queue.
-	files, err := node.Eng.TorrentFiles(ihA)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, f := range files {
-		if f.Priority != "none" {
-			t.Fatalf("queued-over-cap torrent still has file priority %q — downloading outside the cap", f.Priority)
+	// The load-bearing assertion: A's real priorities are back to none, so it
+	// cannot transfer from the queue. TorrentFiles reports the user's selection
+	// (still "normal"), so look at the live torrent.
+	waitFor(t, 5*time.Second, "A's files gated while queued", func() bool {
+		for _, f := range hA.T.Files() {
+			if f.Priority() != torrent.PiecePriorityNone {
+				return false
+			}
 		}
-	}
+		return true
+	})
 }
 
 // TestDoubleAddReturnsSameHandle: duplicate adds dedupe silently.

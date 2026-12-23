@@ -48,9 +48,10 @@ type treeFetcher interface {
 }
 
 // aggTreePublisher is the live dhtindex.TreePublisher. On each rebuild it writes
-// the SNAGG bytes into the companion dir, seeds them as a companion torrent, and
-// puts the PPMI pointer (infohash + commit). It drops the previous snapshot's
-// seed so aggregate seeds don't accumulate (mirrors the companion publisher).
+// the SNAGG bytes to a directory of their own, seeds them as a companion torrent,
+// and puts the PPMI pointer (infohash + commit). The previous snapshot keeps its
+// seed AND its file until the new pointer is out: while a put fails, the live
+// pointer still names that snapshot (mirrors the companion publisher).
 type aggTreePublisher struct {
 	seeder treeSeeder
 	putter ppmiPutter
@@ -60,35 +61,60 @@ type aggTreePublisher struct {
 	lastSeededIH [20]byte
 }
 
-// PublishTree wraps → writes → seeds → drops-previous → puts the pointer.
+// treeDir is the directory of one snapshot. Keying it by infohash keeps a new
+// snapshot from overwriting the file that backs the advertised one, while the
+// torrent's name on the wire stays the same.
+func (p *aggTreePublisher) treeDir(ih [20]byte) string {
+	return filepath.Join(p.dir, "aggregate", metainfo.Hash(ih).HexString())
+}
+
+// discard stops seeding a snapshot and removes its file.
+func (p *aggTreePublisher) discard(ih [20]byte) error {
+	err := p.seeder.DropCompanionTorrent(ih)
+	_ = os.RemoveAll(p.treeDir(ih))
+	return err
+}
+
+// PublishTree wraps → writes → seeds → puts the pointer → drops the previous.
 func (p *aggTreePublisher) PublishTree(ctx context.Context, name string, snaggBytes []byte, commit [32]byte) error {
 	mi, err := dhtindex.WrapSnaggTorrent(name, snaggBytes)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(p.dir, 0o755); err != nil {
+	ih := mi.HashInfoBytes()
+	next := [20]byte(ih)
+	path := filepath.Join(p.treeDir(next), name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("engine: aggregate dir: %w", err)
 	}
-	path := filepath.Join(p.dir, name)
 	if err := os.WriteFile(path, snaggBytes, 0o644); err != nil {
 		return fmt.Errorf("engine: write aggregate tree: %w", err)
 	}
 	if err := p.seeder.SeedMetaInfo(mi, path); err != nil {
 		return fmt.Errorf("engine: seed aggregate tree: %w", err)
 	}
-	ih := mi.HashInfoBytes()
-	var ihArr [20]byte
-	copy(ihArr[:], ih[:])
-	// Drop the previous snapshot's seed (its infohash differs because the bytes
-	// changed) so aggregate seeds do not pile up across refreshes.
 	p.mu.Lock()
 	prev := p.lastSeededIH
-	p.lastSeededIH = ihArr
 	p.mu.Unlock()
-	if prev != ([20]byte{}) && prev != ihArr {
-		_ = p.seeder.DropCompanionTorrent(prev)
+	if err := p.putter.PutPPMI(ctx, dhtschema.PPMIValue{IH: ih[:], Commit: commit[:]}); err != nil {
+		if prev != ([20]byte{}) && prev != next {
+			_ = p.discard(next) // the pointer still names prev: keep serving that one
+		} else {
+			p.setLast(next)
+		}
+		return err
 	}
-	return p.putter.PutPPMI(ctx, dhtschema.PPMIValue{IH: ih[:], Commit: commit[:]})
+	p.setLast(next)
+	if prev != ([20]byte{}) && prev != next {
+		_ = p.discard(prev)
+	}
+	return nil
+}
+
+func (p *aggTreePublisher) setLast(ih [20]byte) {
+	p.mu.Lock()
+	p.lastSeededIH = ih
+	p.mu.Unlock()
 }
 
 // RetractTree drops the seed for the last published snapshot (if any) so a
@@ -100,7 +126,7 @@ func (p *aggTreePublisher) RetractTree(_ context.Context) error {
 	p.lastSeededIH = [20]byte{}
 	p.mu.Unlock()
 	if prev != ([20]byte{}) {
-		return p.seeder.DropCompanionTorrent(prev)
+		return p.discard(prev)
 	}
 	return nil
 }

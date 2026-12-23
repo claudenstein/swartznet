@@ -294,7 +294,7 @@ func (e *Engine) FetchCompanionTorrent(ctx context.Context, infohash [20]byte) (
 	// torrent, that torrent's own download path governs its file priorities; never
 	// override them here (a followed publisher must not force a full download of a
 	// real torrent by naming its infohash in a pointer).
-	if h.companion {
+	if h.isCompanion() {
 		h.T.DownloadAll()
 	}
 	ticker := time.NewTicker(250 * time.Millisecond)
@@ -312,5 +312,12 @@ func (e *Engine) FetchCompanionTorrent(ctx context.Context, infohash [20]byte) (
 	// BestName matches the filename anacrolix's default path maker joins under
 	// the fetch directory (see validateCompanionInfo), so the returned path is exactly
 	// where the single file was written.
-	return filepath.Join(e.companionFetchDir(h.T.InfoHash()), info.BestName()), nil
+	//
+	// A handle that already existed as an ordinary torrent keeps the storage it
+	// was added with (DataDir), not the fetch directory.
+	dir := e.companionFetchDir(h.T.InfoHash())
+	if !h.isCompanion() {
+		dir = e.cfg.DataDir
+	}
+	return filepath.Join(dir, info.BestName()), nil
 }

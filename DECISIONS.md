@@ -397,3 +397,17 @@ Each maps a SPEC §7 question to the default the architecture adopts. Full conte
 - RecordCache has two classes: Add = local, AddForeign = from a peer. Foreign records are evicted first, never displace local ones, and are quota'd per publisher (default cap/10). Ingest accepts T in [now-30d, now+1d]. VerifyPoW enforcement and persistence are not done.
 - Prerequisite of Slice 12: the admission endorser identity is unauthenticated and the endorsements/observed maps are unbounded. Do not wire SetEndorsementSink / SetIndexerSink in production until the pk is authenticated and the maps are capped.
 - RIBLT capacity: the contracts/riblt mapping is frozen. Practical ceiling is about 600-900 differing records in 2000 symbols; SyncSession.Partial() reports an incomplete result.
+
+## 2026-12-23 Engine, index and CLI review hardening
+
+- **Selection and gate are separate.** The user's per-file priorities live on the
+  handle and in the session. Pause and queue only gate them, so anacrolix priorities
+  are zero while gated and `TorrentFiles` keeps reporting the selection.
+- **Private marker fails closed.** Index documents without it (written by older
+  versions and not in the session) are withheld from peers and companion exports
+  until re-imported. Its values are non-words and stay out of `_all`, so they never
+  match a query. No schema version bump.
+- **An explicit `--index-dir` never goes to the daemon.** Without it, `search` asks a
+  healthy daemon first to avoid the lock wait.
+- **A snapshot is dropped only after its successor's pointer is out**, for both the
+  companion index and the Aggregate tree, each with its own file on disk.

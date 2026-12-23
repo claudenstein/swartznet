@@ -28,6 +28,26 @@ format follows [Keep a Changelog][kac]; the project follows
 - Fixed: the misbehavior ban table is swept and bounded instead of growing with every ephemeral port.
 - Fixed: feature frames that race ahead of a peer's announce are dropped instead of charged.
 - Changed: a sync responder stops at the negotiated max_bytes; SyncSession.Partial() reports an incomplete reconciliation.
+- Fixed: pause/resume over a full download queue no longer crashes the daemon; deselecting files while a torrent is paused or queued no longer hangs the node.
+- Fixed: a torrent's per-file selection (none/normal/high) survives pause, resume, queueing, promotion and restart (stored in session.json as `file_priorities`). File lists show that selection, also while the torrent is queued.
+- Fixed: a torrent whose selected files are all finished releases its queue slot and reports seeding; a resumed torrent no longer queues behind itself.
+- Security: companion-index fetches are written into their own directory, so a hostile file name cannot overwrite session.json or downloads.
+- Security: BEP-27 private torrents stay local: never minted into Aggregate records, published to Layer D, exported in companion indexes, answered over sn_search or gossiped. Index documents without the new private marker are withheld until re-indexed; local search still finds them.
+- Fixed: own Aggregate records are re-minted before the 30-day prune and keep a persisted timestamp across restarts. A failed PPMI pointer put no longer stops seeding the tree that the live pointer names.
+- Fixed: a corrupt session.json is kept as session.json.corrupt-<ts> instead of being overwritten; session writes are fsynced; magnet entries restore from their magnet when the torrents/ copy is lost.
+- Fixed: a single-file torrent larger than one piece is now recognised when its content is already in the data directory (the probe hashed the whole file against the first piece). A file declared empty must be empty on disk.
+- Fixed: sn_search peer tracking is per connection, so closing one connection no longer leaves a dead one resolved.
+- Security: DOCX/ODT extractors reject XML nested deeper than 256 elements (a ~64 KiB crafted file could allocate GiBs and kill the daemon).
+- Fixed: `Index.Stats()` no longer holds the index lock for the whole corpus scan, so a polling Status page does not starve search and indexing.
+- Fixed: invalid search queries answer 400 instead of 500; long single-line text is chunked on rune boundaries; `.ass`/`.ssa` subtitles are indexed.
+- CLI: a boolean flag no longer swallows the next word (`search --json ubuntu --limit 5`, `create --private ./dir -o x.torrent`). Every command has `--help` with a runnable example, and the top-level help lists every flag, rendezvous ones included.
+- CLI: `search --index-dir <dir>` always searches that index, and says so when it is locked, instead of silently answering from the daemon's; snippets print real characters instead of HTML entities.
+- Web UI: snippets are no longer double-escaped; the downloads list is patched in place, so open dropdowns and clicks survive the 1 s poll.
+- Web UI: new look with the GUI's palette and icon, a light scheme, one colour per search source, empty states, visible focus and a 375 px layout. Search hits can be downloaded from their card.
+- HTTP API: X-Frame-Options, a strict Content-Security-Policy and nosniff on every response; a long swarm/DHT search returns its JSON instead of being cut by the write deadline.
+- Daemon: `search --dht --limit N` honours the limit.
+- Test tooling: DoD scripts fail when a pinned test name matches nothing (`scripts/check-dod-test-names.sh`); `scripts/run-all-tests.sh` overlaps independent stages (`-j`, `--serial`, `--help`); the slow index and extractor tests take seconds instead of minutes.
+- CI: a release needs the test workflow; added a Windows/macOS compile check and a nightly run of the multi-client scenarios and the DoD sweep.
 
 ### Changed — native GUI redesign (2026-12-23)
 
