@@ -15,14 +15,18 @@ import (
 // must include all 1001 entries.
 func TestContentDocsForInfoHashPaginatesPastBatchSize(t *testing.T) {
 	t.Parallel()
-	if testing.Short() {
-		t.Skip("indexes 1001 content docs; takes ~10s")
+	for _, total := range []int{41, 40, 20} {
+		t.Run(fmt.Sprint(total), func(t *testing.T) { t.Parallel(); checkContentPagination(t, total) })
 	}
+}
+
+func checkContentPagination(t *testing.T, total int) {
 	idx, err := indexer.Open(filepath.Join(t.TempDir(), "idx"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer idx.Close()
+	indexer.SetScanBatchForTest(idx, 20)
 
 	const ih = "abababababababababababababababababababab"
 	if err := idx.IndexTorrent(indexer.TorrentDoc{
@@ -32,7 +36,6 @@ func TestContentDocsForInfoHashPaginatesPastBatchSize(t *testing.T) {
 		t.Fatalf("IndexTorrent: %v", err)
 	}
 
-	const total = 1001
 	for i := 0; i < total; i++ {
 		if err := idx.IndexContent(indexer.ContentDoc{
 			InfoHash:   ih,

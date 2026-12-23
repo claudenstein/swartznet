@@ -16,16 +16,19 @@ import (
 // contains all of them.
 func TestAllTorrentDocsPaginatesPastBatchSize(t *testing.T) {
 	t.Parallel()
-	if testing.Short() {
-		t.Skip("indexes 1001 docs; takes ~20s")
+	for _, total := range []int{41, 40, 20} {
+		t.Run(fmt.Sprint(total), func(t *testing.T) { t.Parallel(); checkAllTorrentPagination(t, total) })
 	}
+}
+
+func checkAllTorrentPagination(t *testing.T, total int) {
 	idx, err := indexer.Open(filepath.Join(t.TempDir(), "idx"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	defer idx.Close()
+	indexer.SetScanBatchForTest(idx, 20)
 
-	const total = 1001
 	for i := 0; i < total; i++ {
 		ih := fmt.Sprintf("%040d", i+1)
 		if err := idx.IndexTorrent(indexer.TorrentDoc{

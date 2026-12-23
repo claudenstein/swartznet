@@ -46,7 +46,10 @@ type Extractor interface {
 // whole decompressed body inside one Token()/Next() call, an OOM
 // that recover() cannot catch. 64 MiB of plain text is far beyond
 // any real document.
-const maxDocTextBytes = 64 * 1024 * 1024
+//
+// A var (not const) only so the bomb tests can shrink it; production code
+// never assigns it.
+var maxDocTextBytes int64 = 64 * 1024 * 1024
 
 // maxEpubTotalDecompress bounds the TOTAL decompressed bytes an EPUB extraction
 // may read across ALL chapters, charged by bytes consumed (not output text). The
@@ -54,7 +57,7 @@ const maxDocTextBytes = 64 * 1024 * 1024
 // no visible text (e.g. a giant <script> body), so a crafted multi-chapter EPUB
 // could drive ~1000x total decompression without it. 256 MiB (4x the output cap)
 // leaves ample headroom for legitimate markup while bounding a bomb.
-const maxEpubTotalDecompress = 4 * maxDocTextBytes
+var maxEpubTotalDecompress int64 = 4 * maxDocTextBytes // var: see maxDocTextBytes
 
 // Candidate describes a file the dispatcher is considering.
 type Candidate struct {

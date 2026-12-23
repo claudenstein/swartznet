@@ -78,6 +78,25 @@ func (e *SubtitleExtractor) Extract(r io.Reader, maxBytes int64) ([]Chunk, error
 	for scanner.Scan() {
 		line := strings.TrimRight(scanner.Text(), "\r")
 
+		// ASS/SSA: dialogue is one "Dialogue: " line per event with the
+		// text as the 10th comma-separated field (the text itself may
+		// contain commas). There are no SRT timecodes to key on.
+		if rest, ok := strings.CutPrefix(line, "Dialogue:"); ok && strings.Count(rest, ",") >= 9 {
+			if f := strings.SplitN(rest, ",", 10); len(f) == 10 {
+				clean := assTag.ReplaceAllString(f[9], "")
+				clean = strings.NewReplacer(`\N`, "\n", `\n`, "\n", `\h`, " ").Replace(clean)
+				clean = strings.TrimSpace(htmlTag.ReplaceAllString(clean, ""))
+				if clean != "" {
+					out.WriteString(clean)
+					out.WriteByte('\n')
+					if int64(out.Len()) > maxBytes {
+						break
+					}
+				}
+			}
+			continue
+		}
+
 		// Timecode line → start of a new cue. Do not emit the
 		// timecode itself; next non-blank line begins dialog.
 		if srtTimecode.MatchString(line) {

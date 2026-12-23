@@ -118,6 +118,7 @@ func extractDocumentText(r io.Reader, maxOut int64) (string, error) {
 		out         strings.Builder
 		inTextRun   bool
 		inParagraph bool
+		xmlDepth    int
 	)
 
 	for {
@@ -137,6 +138,10 @@ func extractDocumentText(r io.Reader, maxOut int64) (string, error) {
 
 		switch t := tok.(type) {
 		case xml.StartElement:
+			xmlDepth++
+			if xmlDepth > maxXMLDepth {
+				return "", fmt.Errorf("docx: xml nesting exceeds %d levels", maxXMLDepth)
+			}
 			local := t.Name.Local
 			switch local {
 			case "p":
@@ -162,6 +167,7 @@ func extractDocumentText(r io.Reader, maxOut int64) (string, error) {
 			}
 
 		case xml.EndElement:
+			xmlDepth--
 			if t.Name.Local == "t" {
 				inTextRun = false
 			}

@@ -56,8 +56,12 @@ func buildEpubBomb(t *testing.T, nChapters, scriptBytes int) []byte {
 // them all. The shared total-decompression budget, charged by bytes CONSUMED,
 // stops extraction, so the last chapters are never reached.
 func TestEPUBTotalDecompressionBounded(t *testing.T) {
+	// Budget shrunk (race detector makes the real 256 MiB take ~2 min); the
+	// guarantee is the same: 16 chapters of 1.5 MiB are 24 MiB total against a
+	// 16 MiB budget, so the last one must never be reached.
+	shrinkDocBudgets(t, 4<<20) // total decompress budget = 16 MiB
 	const nCh = 16
-	const scriptBytes = 24 << 20 // 24 MiB/chapter → 384 MiB total if unbounded (budget is 256 MiB)
+	const scriptBytes = 3 << 19 // 1.5 MiB/chapter
 
 	data := buildEpubBomb(t, nCh, scriptBytes)
 	if len(data) > 8<<20 {
@@ -77,10 +81,31 @@ func TestEPUBTotalDecompressionBounded(t *testing.T) {
 	if !strings.Contains(got, "MARKER000") {
 		t.Error("first chapter's text missing — extraction did not start")
 	}
-	// The total-decompression budget (256 MiB) is exhausted after ~10 of the 16
-	// 24-MiB chapters, so the last chapter is never processed. Without the fix,
+	// The total-decompression budget (16 MiB) is exhausted after ~10 of the 16
+	// 1.5-MiB chapters, so the last chapter is never processed. Without the fix,
 	// every chapter's marker would appear.
 	if last := fmt.Sprintf("MARKER%03d", nCh-1); strings.Contains(got, last) {
 		t.Errorf("%s present — total decompression not bounded (all %d chapters decompressed)", last, nCh)
+	}
+}
+
+// TestEPUBUnderBudgetKeepsEveryChapter guards against over-tightening: when
+// the chapters fit within the budget every marker must be present.
+func TestEPUBUnderBudgetKeepsEveryChapter(t *testing.T) {
+	shrinkDocBudgets(t, 4<<20)
+	const nCh = 8
+	data := buildEpubBomb(t, nCh, 1<<20) // 8 MiB total < 16 MiB budget
+	chunks, err := NewEPUBExtractor().Extract(bytes.NewReader(data), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var joined strings.Builder
+	for _, c := range chunks {
+		joined.WriteString(c.Text)
+	}
+	for i := 0; i < nCh; i++ {
+		if m := fmt.Sprintf("MARKER%03d", i); !strings.Contains(joined.String(), m) {
+			t.Errorf("%s missing although within budget", m)
+		}
 	}
 }

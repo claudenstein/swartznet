@@ -161,6 +161,12 @@ func (i *Index) Search(req SearchRequest) (*SearchResponse, error) {
 
 	res, err := i.bleve.Search(sr)
 	if err != nil {
+		// Query compilation happens inside Search (invalid regexp, fuzziness
+		// above the max, ...): for a user-supplied query string that is a
+		// caller mistake, not a server fault, so type it as ErrBadQuery.
+		if req.Query != "" {
+			return nil, fmt.Errorf("%w: %v", ErrBadQuery, err)
+		}
 		return nil, fmt.Errorf("indexer: search: %w", err)
 	}
 

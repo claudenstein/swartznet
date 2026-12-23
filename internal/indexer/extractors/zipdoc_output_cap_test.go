@@ -32,6 +32,32 @@ func buildStoredZip(t *testing.T, entries map[string]string) []byte {
 	return buf.Bytes()
 }
 
+// shrinkDocBudgets lowers the production decompression/output budgets for
+// one test so a bomb only needs a couple of MiB to cross them (the race
+// detector makes a 64 MiB stream take ~10 s per format). The guarantee under
+// test is unchanged: the extractor reads the production variable, so crossing
+// it must be bounded. Callers must NOT use t.Parallel (the vars are global).
+func shrinkDocBudgets(t *testing.T, textBytes int64) {
+	t.Helper()
+	oldText, oldTotal := maxDocTextBytes, maxEpubTotalDecompress
+	maxDocTextBytes, maxEpubTotalDecompress = textBytes, 4*textBytes
+	t.Cleanup(func() { maxDocTextBytes, maxEpubTotalDecompress = oldText, oldTotal })
+}
+
+func zipDocCases(body string) []struct {
+	name, entry, body string
+	ex                Extractor
+} {
+	return []struct {
+		name, entry, body string
+		ex                Extractor
+	}{
+		{"docx", "word/document.xml", `<?xml version="1.0"?><document><body><p><t>` + body + `</t></p></body></document>`, NewDOCXExtractor()},
+		{"odt", "content.xml", `<?xml version="1.0"?><office><body><text><p>` + body + `</p></text></body></office>`, NewODTExtractor()},
+		{"epub", "OEBPS/ch1.xhtml", `<html><body><p>` + body + `</p></body></html>`, NewEPUBExtractor()},
+	}
+}
+
 // TestZipDocExtractorsBoundDecompressedEntryStream is the
 // regression test for the decompression-bomb finding: every
 // ZIP-container document extractor must wrap the zip-entry reader
@@ -40,65 +66,83 @@ func buildStoredZip(t *testing.T, entries map[string]string) []byte {
 // decompressed body inside one Token()/Next() call — here that
 // would surface as the full bomb-sized text coming back as chunks.
 //
-// Truncation at the budget may surface as a decode error (the XML
-// walkers fail closed mid-CharData) or as gracefully truncated
-// text (the EPUB/HTML tokenizer); both are acceptable. What must
-// never happen is err == nil with more than maxDocTextBytes of
-// output.
+// Each body is WELL-FORMED, so an unbounded path succeeds and returns
+// the whole bomb. Bounded, the XML walkers fail closed with a truncated
+// -stream decode error (the entry is cut mid text node) and the EPUB/HTML
+// tokenizer truncates gracefully. Any OTHER error (bad zip, wrong entry
+// name) fails the test, and a positive control with the same builder and a
+// small body proves the harness itself extracts.
 func TestZipDocExtractorsBoundDecompressedEntryStream(t *testing.T) {
-	// One text node 1 MiB past the output budget. Big enough that
-	// an unbounded path provably exceeds the cap, small enough to
-	// keep the test quick.
-	bomb := strings.Repeat("a", maxDocTextBytes+1<<20)
+	const budget = 2 << 20
+	shrinkDocBudgets(t, budget)
 
-	cases := []struct {
-		name  string
-		ex    Extractor
-		entry string
-		body  string
-	}{
-		// Each body is WELL-FORMED: against an unbounded path the
-		// parse succeeds and the full bomb comes back as chunks
-		// (which this test rejects); against the bounded code the
-		// budget truncates before the closing tags, surfacing as a
-		// decode error or graceful truncation.
-		{
-			name:  "docx",
-			ex:    NewDOCXExtractor(),
-			entry: "word/document.xml",
-			body:  `<?xml version="1.0"?><document><body><p><t>` + bomb + `</t></p></body></document>`,
-		},
-		{
-			name:  "odt",
-			ex:    NewODTExtractor(),
-			entry: "content.xml",
-			body:  `<?xml version="1.0"?><office><body><text><p>` + bomb + `</p></text></body></office>`,
-		},
-		{
-			name:  "epub",
-			ex:    NewEPUBExtractor(),
-			entry: "OEBPS/ch1.xhtml",
-			body:  `<html><body><p>` + bomb + `</p></body></html>`,
-		},
+	// Positive control first: same builder, tiny body, must extract.
+	for _, tc := range zipDocCases("hello") {
+		data := buildStoredZip(t, map[string]string{tc.entry: tc.body})
+		chunks, err := tc.ex.Extract(bytes.NewReader(data), 0)
+		if err != nil || len(chunks) == 0 || !strings.Contains(chunks[0].Text, "hello") {
+			t.Fatalf("%s control: chunks=%v err=%v, want text %q", tc.name, chunks, err, "hello")
+		}
 	}
 
-	for _, tc := range cases {
+	bomb := strings.Repeat("a", budget+256<<10)
+	for _, tc := range zipDocCases(bomb) {
 		t.Run(tc.name, func(t *testing.T) {
 			data := buildStoredZip(t, map[string]string{tc.entry: tc.body})
 			chunks, err := tc.ex.Extract(bytes.NewReader(data), 0)
 			if err != nil {
-				// Fail-closed truncation error: acceptable, and
-				// inherently bounded.
+				if !strings.Contains(err.Error(), "xml decode") {
+					t.Fatalf("%s: error %q is not the fail-closed truncation error", tc.name, err)
+				}
 				return
 			}
 			var total int
 			for _, c := range chunks {
 				total += len(c.Text)
 			}
-			if total > maxDocTextBytes {
+			if int64(total) > maxDocTextBytes {
 				t.Fatalf("%s: extracted %d bytes of text, exceeds the %d output budget — decompressed entry stream is unbounded",
 					tc.name, total, maxDocTextBytes)
 			}
 		})
 	}
+}
+
+// TestXMLNestingBombRejected: a deflated body of nothing but nested start
+// tags never grows the output, so only the depth guard stops encoding/xml
+// from keeping one stack entry per element (~0.5 GiB per 16 MiB of "<a>").
+func TestXMLNestingBombRejected(t *testing.T) {
+	deep := strings.Repeat("<a>", 200000) // ~600 KiB, far past maxXMLDepth
+	ok := strings.Repeat("<a>", 50) + "<p><t>fine</t></p>" + strings.Repeat("</a>", 50)
+	cases := []struct{ name, entry, pre, post string }{
+		{"docx", "word/document.xml", "<document><body>", "</body></document>"},
+		{"odt", "content.xml", "<office><body><text>", "</text></body></office>"},
+	}
+	for _, c := range cases {
+		ex := map[string]Extractor{"docx": NewDOCXExtractor(), "odt": NewODTExtractor()}[c.name]
+		bad := buildDeflateZip(t, c.entry, c.pre+deep+c.post)
+		if _, err := ex.Extract(bytes.NewReader(bad), 0); err == nil || !strings.Contains(err.Error(), "nesting") {
+			t.Errorf("%s: deep nesting err = %v, want nesting error", c.name, err)
+		}
+		good := buildDeflateZip(t, c.entry, c.pre+ok+c.post)
+		chunks, err := ex.Extract(bytes.NewReader(good), 0)
+		if err != nil || len(chunks) == 0 {
+			t.Errorf("%s: legitimate depth control: chunks=%d err=%v", c.name, len(chunks), err)
+		}
+	}
+}
+
+func buildDeflateZip(t *testing.T, name, body string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Write([]byte(body))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
 }

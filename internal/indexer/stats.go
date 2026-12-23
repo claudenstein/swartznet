@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/blevesearch/bleve/v2"
+	"github.com/blevesearch/bleve/v2/search/query"
 )
 
 // Stats is the per-index snapshot returned by Stats(). The JSON tags are
@@ -33,64 +34,73 @@ type Stats struct {
 }
 
 // Stats returns a Stats snapshot. The corpus-bytes sum scans EVERY
-// content doc via a paginated query while holding the global mutex, so
-// callers must poll at human cadence (seconds), never in tight loops.
+// content doc via a paginated query page by page (the global
+// mutex is released between pages), so callers should still poll at human
+// cadence (seconds), never in tight loops.
 func (i *Index) Stats() (Stats, error) {
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	if i.bleve == nil {
-		return Stats{}, errors.New("indexer: closed")
-	}
-
 	var out Stats
-
-	total, err := i.bleve.DocCount()
-	if err != nil {
-		return Stats{}, fmt.Errorf("indexer: Stats doc count: %w", err)
-	}
-	out.DocCount = total
-
-	// Per-type counts via two count-only queries (Size=0, read Total off
-	// the envelope) — the cheapest "how many docs match" call.
-	for _, tt := range []struct {
-		ty  string
-		dst *uint64
-	}{
-		{typeTorrent, &out.TorrentCount},
-		{typeContent, &out.ContentCount},
-	} {
-		q := bleve.NewQueryStringQuery("+" + fieldType + ":" + tt.ty)
-		sr := bleve.NewSearchRequestOptions(q, 0, 0, false)
-		res, err := i.bleve.Search(sr)
-		if err != nil {
-			return Stats{}, fmt.Errorf("indexer: Stats %s count: %w", tt.ty, err)
+	// Counts under the lock; the corpus scan below re-takes it page by page
+	// so a Status-tab poll never blocks Search/IndexContent for the whole
+	// walk (it was ~10 ms per 1000 chunks, all under i.mu).
+	if err := func() error {
+		i.mu.Lock()
+		defer i.mu.Unlock()
+		if i.bleve == nil {
+			return errors.New("indexer: closed")
 		}
-		*tt.dst = res.Total
+		total, err := i.bleve.DocCount()
+		if err != nil {
+			return fmt.Errorf("indexer: Stats doc count: %w", err)
+		}
+		out.DocCount = total
+
+		// Per-type counts via two count-only queries (Size=0, read Total
+		// off the envelope) — the cheapest "how many docs match" call.
+		for _, tt := range []struct {
+			ty  string
+			dst *uint64
+		}{
+			{typeTorrent, &out.TorrentCount},
+			{typeContent, &out.ContentCount},
+		} {
+			q := bleve.NewQueryStringQuery("+" + fieldType + ":" + tt.ty)
+			sr := bleve.NewSearchRequestOptions(q, 0, 0, false)
+			res, err := i.bleve.Search(sr)
+			if err != nil {
+				return fmt.Errorf("indexer: Stats %s count: %w", tt.ty, err)
+			}
+			*tt.dst = res.Total
+		}
+		return nil
+	}(); err != nil {
+		return Stats{}, err
 	}
 
 	// Corpus text bytes: walk every content doc in batches, projecting
 	// only the text field. The loop terminates on a short page; a
 	// defensive ceiling scaled off the known content count bounds a
 	// pathological index that never returns one — hitting it logs the
-	// truncation and never errors.
+	// truncation and never errors. Pages are a snapshot-free walk, so a
+	// concurrent write may shift the total slightly; it is a gauge.
 	q := bleve.NewQueryStringQuery("+" + fieldType + ":" + typeContent)
-	const batch = 1000
+	batch := i.batchSize()
 	var (
 		from    = 0
 		textSum int64
 	)
-	maxPages := int(out.ContentCount/batch) + 2
+	maxPages := int(out.ContentCount/uint64(batch)) + 2
 	for page := 0; ; page++ {
 		if page >= maxPages {
 			i.log.Warn("indexer.stats_text_scan_truncated",
 				"pages", page, "scanned", from, "content_count", out.ContentCount)
 			break
 		}
-		sr := bleve.NewSearchRequestOptions(q, batch, from, false)
-		sr.Fields = []string{fieldText}
-		res, err := i.bleve.Search(sr)
+		res, err := i.statsTextPage(q, batch, from)
 		if err != nil {
-			return Stats{}, fmt.Errorf("indexer: Stats text scan: %w", err)
+			return Stats{}, err
+		}
+		if i.afterStatsPage != nil {
+			i.afterStatsPage()
 		}
 		if len(res.Hits) == 0 {
 			break
@@ -141,4 +151,20 @@ func dirBytes(root string) (int64, error) {
 		total += info.Size()
 	}
 	return total, nil
+}
+
+// statsTextPage fetches one page of the corpus scan under i.mu.
+func (i *Index) statsTextPage(q query.Query, batch, from int) (*bleve.SearchResult, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.bleve == nil {
+		return nil, errors.New("indexer: closed")
+	}
+	sr := bleve.NewSearchRequestOptions(q, batch, from, false)
+	sr.Fields = []string{fieldText}
+	res, err := i.bleve.Search(sr)
+	if err != nil {
+		return nil, fmt.Errorf("indexer: Stats text scan: %w", err)
+	}
+	return res, nil
 }

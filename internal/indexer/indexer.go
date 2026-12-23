@@ -33,6 +33,10 @@ type Index struct {
 
 	mu    sync.Mutex
 	bleve bleve.Index
+
+	scanBatch int // test override of defaultScanBatch; 0 = default
+
+	afterStatsPage func() // test hook, called with i.mu released
 }
 
 // Open opens (or creates) a Bleve index at path. An existing index whose
@@ -345,6 +349,20 @@ func (i *Index) DocCount() (uint64, error) {
 	return i.bleve.DocCount()
 }
 
+// defaultScanBatch is the page size of the full-index walks
+// (AllTorrentDocs, ContentDocsForInfoHash, Stats).
+const defaultScanBatch = 1000
+
+// batchSize is the walk page size; Index.scanBatch overrides it only so
+// tests can cross a page boundary with a few dozen docs instead of 1001
+// Bleve commits.
+func (i *Index) batchSize() int {
+	if i.scanBatch > 0 {
+		return i.scanBatch
+	}
+	return defaultScanBatch
+}
+
 // AllTorrentDocs returns every PUBLIC torrent-level document (private and
 // pre-flag ones are withheld, see IsShareable), reconstructed from
 // stored fields, paginated internally in 1000-doc batches. The walk holds
@@ -358,7 +376,7 @@ func (i *Index) AllTorrentDocs() ([]TorrentDoc, error) {
 		return nil, errors.New("indexer: closed")
 	}
 	q := bleve.NewQueryStringQuery("+" + fieldType + ":" + typeTorrent)
-	const batch = 1000
+	batch := i.batchSize()
 	var (
 		out  []TorrentDoc
 		from = 0
@@ -368,7 +386,7 @@ func (i *Index) AllTorrentDocs() ([]TorrentDoc, error) {
 	if err != nil {
 		return nil, fmt.Errorf("indexer: AllTorrentDocs count: %w", err)
 	}
-	maxPages := int(countRes.Total/batch) + 2
+	maxPages := int(countRes.Total/uint64(batch)) + 2
 	for page := 0; ; page++ {
 		if page >= maxPages {
 			i.log.Warn("indexer.all_torrent_docs_truncated",
@@ -414,7 +432,7 @@ func (i *Index) ContentDocsForInfoHash(infoHash string) ([]ContentDoc, error) {
 		return nil, errors.New("indexer: closed")
 	}
 	q := contentForInfoHashQuery(infoHash)
-	const batch = 1000
+	batch := i.batchSize()
 	var (
 		out  []ContentDoc
 		from = 0
@@ -424,7 +442,7 @@ func (i *Index) ContentDocsForInfoHash(infoHash string) ([]ContentDoc, error) {
 	if err != nil {
 		return nil, fmt.Errorf("indexer: ContentDocsForInfoHash count: %w", err)
 	}
-	maxPages := int(countRes.Total/batch) + 2
+	maxPages := int(countRes.Total/uint64(batch)) + 2
 	for page := 0; ; page++ {
 		if page >= maxPages {
 			i.log.Warn("indexer.content_docs_truncated",
