@@ -73,6 +73,14 @@ func TestSearchExtendsWriteDeadlineForNetworkLayers(t *testing.T) {
 	if !post(`{"q":"x","dht":true,"dht_timeout_ms":5000}`).set {
 		t.Error("dht search did not extend the write deadline")
 	}
+	// A short or omitted timeout must never SHORTEN the server's 30 s deadline
+	// (the daemon then runs its own defaults, DHT 5 s + grace).
+	for _, body := range []string{`{"q":"x","dht":true}`, `{"q":"x","swarm":true,"swarm_timeout_ms":500}`} {
+		rec := post(body)
+		if min := time.Now().Add(serverWriteTimeout - time.Second); !rec.set || rec.deadline.Before(min) {
+			t.Errorf("%s: deadline %v shorter than the server default", body, rec.deadline)
+		}
+	}
 }
 
 func TestSearchWriteBudget(t *testing.T) {

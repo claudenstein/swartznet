@@ -70,7 +70,14 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	// can exceed the server-wide WriteTimeout; without this the connection is
 	// cut and the client gets EOF instead of the JSON with the inline error.
 	if req.Swarm || req.DHT {
-		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(searchWriteBudget(req) + searchWriteMargin))
+		// Never below the server default: a request that omits the timeouts
+		// runs the daemon's defaults (DHT 5 s + grace), which a deadline of
+		// budget+margin alone would cut short.
+		d := searchWriteBudget(req) + searchWriteMargin
+		if d < serverWriteTimeout {
+			d = serverWriteTimeout
+		}
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(d))
 	}
 
 	out := SearchResponse{Local: LocalBlock{Hits: []LocalHit{}}}

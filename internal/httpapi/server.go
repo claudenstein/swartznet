@@ -160,13 +160,17 @@ func (s *Server) Start() error {
 	return nil
 }
 
+// serverWriteTimeout is the server-wide response deadline; handlers that may
+// run longer extend it, never shorten it.
+const serverWriteTimeout = 30 * time.Second
+
 // newHTTPServer applies the hardening knobs shared by every Start.
 func newHTTPServer(h http.Handler) *http.Server {
 	return &http.Server{
 		Handler:           h,
 		ReadHeaderTimeout: 2 * time.Second,
 		ReadTimeout:       5 * time.Second,
-		WriteTimeout:      30 * time.Second,
+		WriteTimeout:      serverWriteTimeout,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    1 << 18,
 	}
