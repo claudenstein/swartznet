@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/swartznet/swartznet/internal/config"
 )
 
 // TestSearchDirectJSONSchemaMatchesAPI is the regression for the two-schema bug:
@@ -260,14 +262,19 @@ func TestSearchDaemonUpRoutesViaAPIWithoutLockProbe(t *testing.T) {
 
 	// An index dir that DOES exist but would be locked-openable — the point is
 	// the daemon-up path must not even try to open it.
-	idxDir := t.TempDir()
+	// It is the DEFAULT index: an explicit --index-dir skips the daemon.
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	idxDir := config.Default().IndexDir
+	if err := os.MkdirAll(idxDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(idxDir, "index_meta.json"), []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	start := time.Now()
 	var stdout, stderr bytes.Buffer
-	code := cmdSearch([]string{"--api-addr", addr, "--index-dir", idxDir, "book"}, &stdout, &stderr)
+	code := cmdSearch([]string{"--api-addr", addr, "book"}, &stdout, &stderr)
 	elapsed := time.Since(start)
 
 	if code != exitOK {

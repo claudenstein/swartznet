@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"os"
@@ -27,6 +28,7 @@ import (
 func cmdSearch(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("search", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	setHelp(fs, "search [flags] <query...>", "Full-text search the local index (Layer L). Works with or without a running\ndaemon. --signed-by, --swarm and --dht route through the daemon; --swarm and\n--dht add their own results in separate blocks and never merge with Layer L.", `swartznet search --limit 5 --json ubuntu iso`)
 	indexDir := fs.String("index-dir", "", "path to the Bleve index (default: ~/.local/share/swartznet/index)")
 	limit := fs.Int("limit", 20, "max results")
 	asJSON := fs.Bool("json", false, "emit JSON instead of text")
@@ -36,11 +38,6 @@ func cmdSearch(args []string, stdout, stderr io.Writer) int {
 	dht := fs.Bool("dht", false, "also query the DHT keyword index (Layer D)")
 	swarmTimeout := fs.Int("swarm-timeout-ms", 2000, "Layer-S timeout")
 	dhtTimeout := fs.Int("dht-timeout-ms", 5000, "Layer-D timeout")
-	// The query is a free-form run of words that may be interleaved with flags
-	// (`search ubuntu notes --json`), so route through the same
-	// positional-tolerant parser the sibling commands use: raw fs.Parse stops
-	// at the first non-flag arg and would silently fold a trailing --json into
-	// the query text.
 	pos, err := parseFlagsAllowingLeadingPositionals(fs, args)
 	if err != nil {
 		return parseErrExit(err)
@@ -86,12 +83,20 @@ func searchDirect(apiAddr, indexDir, query string, limit, swarmTimeout, dhtTimeo
 	// daemon holds the index, so open it directly (fast path, no timeout). Only
 	// a daemon that is up-but-unreachable via the API falls through to the
 	// bounded lock probe, preserving the original safety net.
-	if daemonHealthy(apiAddr) {
+	//
+	// An explicit --index-dir names THAT index, so it never takes this path.
+	if indexDir == "" && daemonHealthy(apiAddr) {
 		return searchViaAPI(apiAddr, query, limit, "", false, false, swarmTimeout, dhtTimeout, asJSON, stdout, stderr)
 	}
-	idx, err := openIndexWithTimeout(cfg.IndexDir, 3*time.Second)
+	idx, err := openIndexWithTimeout(cfg.IndexDir, indexOpenTimeout)
 	if err != nil {
 		if err == errIndexOpenTimeout {
+			// An explicit --index-dir names THAT index; the daemon would
+			// answer from its own, so fail instead of silently switching.
+			if indexDir != "" {
+				fmt.Fprintf(stderr, "swartznet: index %s is locked (a running daemon is probably using it); stop it or search without --index-dir\n", indexDir)
+				return exitRuntime
+			}
 			return searchViaAPI(apiAddr, query, limit, "", false, false, swarmTimeout, dhtTimeout, asJSON, stdout, stderr)
 		}
 		return reportRunErr(err, stderr)
@@ -138,6 +143,9 @@ func toAPILocalBlock(r indexer.SearchResponse) httpapi.LocalBlock {
 	}
 	return httpapi.LocalBlock{Total: r.Total, Hits: hits}
 }
+
+// indexOpenTimeout bounds a direct index open (a var so tests need not wait).
+var indexOpenTimeout = 3 * time.Second
 
 var errIndexOpenTimeout = fmt.Errorf("index open timed out")
 
@@ -265,11 +273,13 @@ func firstFragment(frags map[string][]string) string {
 	return ""
 }
 
-// stripMarks removes the <mark> wrappers for plain-text rendering (Bleve
-// pre-escapes the text, so the result is safe to print).
+// stripMarks removes the <mark> wrappers for plain-text rendering. Bleve's
+// HTML highlighter has already HTML-escaped the rest of the fragment, so it is
+// unescaped here: a terminal shows "don't", not "don&#39;t".
 func stripMarks(s string) string {
 	s = strings.ReplaceAll(s, "<mark>", "")
-	return strings.ReplaceAll(s, "</mark>", "")
+	s = strings.ReplaceAll(s, "</mark>", "")
+	return html.UnescapeString(s)
 }
 
 func searchViaAPI(apiAddr, query string, limit int, signedBy string, swarm, dht bool, swarmTimeout, dhtTimeout int, asJSON bool, stdout, stderr io.Writer) int {

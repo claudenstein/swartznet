@@ -33,7 +33,11 @@ async function activate(id) {
   // Stop the previous tab's poll loop before switching.
   if (active && active.handle) { try { active.handle.stop(); } catch { /* ignore */ } }
 
-  for (const btn of nav.children) btn.classList.toggle('active', btn.dataset.id === tab.id);
+  for (const btn of nav.children) {
+    const on = btn.dataset.id === tab.id;
+    btn.classList.toggle('active', on);
+    if (on) btn.setAttribute('aria-current', 'page'); else btn.removeAttribute('aria-current');
+  }
 
   clear(view);
   const handle = tab.render(view);

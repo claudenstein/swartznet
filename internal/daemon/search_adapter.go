@@ -33,12 +33,29 @@ func (s *swarmSearchAdapter) SwarmSearch(ctx context.Context, req swarmsearch.Qu
 // adapter only exists when DHTLookup is live.
 type dhtSearchAdapter struct{ eng *engine.Engine }
 
-func (d *dhtSearchAdapter) DHTSearch(ctx context.Context, q string, _ int) (*dhtindex.LookupResponse, error) {
+func (d *dhtSearchAdapter) DHTSearch(ctx context.Context, q string, limit int) (*dhtindex.LookupResponse, error) {
 	lk := d.eng.DHTLookup()
 	if lk == nil {
 		return &dhtindex.LookupResponse{}, nil
 	}
-	return lk.Query(ctx, q)
+	resp, err := lk.Query(ctx, q)
+	if err != nil {
+		return resp, err
+	}
+	return limitDHTHits(resp, limit), nil
+}
+
+// limitDHTHits caps a Layer-D response to limit hits (limit <= 0 = no cap).
+// Layer D returns every merged hit, but the caller's limit must hold like
+// Layer L's, so `search --dht --limit 5` really returns five. The input is
+// never mutated.
+func limitDHTHits(resp *dhtindex.LookupResponse, limit int) *dhtindex.LookupResponse {
+	if resp == nil || limit <= 0 || len(resp.Hits) <= limit {
+		return resp
+	}
+	cp := *resp
+	cp.Hits = resp.Hits[:limit:limit]
+	return &cp
 }
 
 // clampSearchTimeout bounds a requested swarm timeout to (0, maxSearchTimeout],

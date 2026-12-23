@@ -196,7 +196,10 @@ One card per `local.hits[]` element:
 - If `doc_type == "content"`: show `file_path`, `mime`, `extractor` (all omitempty);
   `file_index` **absent ⇒ 0**.
 - `fragments` (omitempty, `{field: [html-ish strings]}`) — render highlight snippets when
-  `highlight:true` was sent; escape then re-emphasize, never inject raw.
+  `highlight:true` was sent. The server (Bleve's html highlighter) has **already escaped** every
+  character of the text and its only markup is the literal `<mark>`/`</mark>`: the client splits on
+  those two tokens, decodes each run once (`fragmentParts`/`decodeEntities` in `util.js`) and builds
+  text nodes + `<mark>` elements. Never escape again (that showed `don&#39;t`) and never use innerHTML.
 - Actions: **Confirm** / **Flag** (→ §3.2), keyed by `infohash`.
 
 **Group S — Swarm (`sn_search` peer-wire).** Rendered only if `swarm:true` was requested.
@@ -238,11 +241,14 @@ internal/httpapi/web/
   embed.go                 # unchanged (frozen embed contract)
   index.html               # shell: <header> tabs, <main id="view">, module script tag
   static/
+    favicon.svg            # tab icon (same-origin: the CSP forbids data: URIs)
+    favicon.svg            # tab icon (same-origin: the CSP forbids data: URIs)
     style.css              # theme-aware (prefers-color-scheme), mobile-first, one stylesheet
     app.js                 # entry: hash router, tab lifecycle, poll-loop mgr, boot
     api.js                 # thin fetch layer: one function per endpoint (§ list below)
     util.js                # humanBytes, shortHex(16/8), fmtRate, timeAgo, isHex40/64,
-                           #   escapeHtml, el() DOM helper, toast(), badge()
+                           #   escapeHtml, el() DOM helper, toast(), badge(),
+                           #   fragmentParts/fragmentNodes (highlight), emptyState(), pieceBar()
     pages/
       downloads.js         # renderDownloads(container): list, add dialog, row actions, file drawer
       search.js            # renderSearch(container): form + three-group renderer (§4)
@@ -289,11 +295,29 @@ followPublisher(pubkey, label)       POST /companion/follow
 unfollowPublisher(pubkey)            POST /companion/unfollow
 ```
 
-**Theming / responsiveness:** one `style.css`, mobile-first, using `prefers-color-scheme`
-for dark/light (CSS custom properties for palette). Tab bar collapses to a horizontal scroll
-on narrow widths; the torrent/file lists and the reputation/keyword tables live in
-`overflow-x:auto` wrappers so the page body never scrolls sideways. Progress bars are plain
-`<progress>`/styled `<div>` — no canvas. No JS animation library.
+**Theming / responsiveness:** one `style.css`, mobile-first, matching the native GUI's look:
+indigo surfaces and an amber accent, dark by default with a `prefers-color-scheme: light`
+variant (CSS custom properties for the palette; every text/background pair is >= 4.5:1 in both
+schemes). The three search layers keep **fixed colours in both schemes**: Local indigo
+`#6366f1`, Swarm amber `#f59e0b`, DHT teal `#14b8a6`, shown as a dot on the group heading, the
+layer toggle and the card's left edge (they never merge: three groups, three colours). Torrent
+progress is a **segmented piece bar** (a CSS mask cuts the fill into 6 px pieces; the API only
+reports a fraction, so segments are cosmetic). Empty states are dashed cards with a title and a
+hint (`emptyState()`), keyboard focus is an amber 2 px ring (`:focus-visible`), and the layout
+is usable from 375 px wide (tab bar scrolls, add/search rows stack, wide tables scroll inside
+their own `overflow-x:auto` wrapper). No canvas, no JS animation library.
+
+**Security headers and CSP.** Every response carries `X-Frame-Options: DENY`,
+`Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'none';
+form-action 'self'` and `X-Content-Type-Options: nosniff` (`httpapi/secheaders.go`), so another
+site cannot frame the UI and trick a same-origin click. The UI therefore has **no inline script,
+no `style` attribute and no external origin**: visibility uses the `hidden` attribute and widths
+are written through CSSOM (`el.style.width`), which CSP allows. `web/web_ui_test.go` guards this.
+
+**Downloads polling.** The list is patched in place, keyed by infohash (and by file index in an
+open drawer), never rebuilt: an open priority dropdown, a focused button or a click in progress
+survives the 1 s poll, a `<select>` the user is working in is not touched, and the files of
+every expanded torrent are refetched on each poll so per-file progress stays live.
 
 `index.html` replaces the current placeholder: it keeps the frozen `<link rel="stylesheet"
 href="/static/style.css">`, adds `<script type="module" src="/static/app.js"></script>`, a

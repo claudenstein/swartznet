@@ -135,6 +135,11 @@ Flags for 'add':
                        under your identity (privacy; leech-only Layer D).
   --dht-bootstrap <hp> DHT bootstrap node host:port (repeatable).
   --dht-insecure       Disable BEP-42 node-ID security (testing only; gated).
+  --no-rendezvous      Don't join the public rendezvous swarm where sn_search
+                       peers find each other (joining it is publicly visible).
+  --rendezvous-topic <t>      Also join a swarm for one topic (repeatable).
+  --rendezvous-community <s>  Also join a private swarm derived from a shared
+                       secret, which is never sent on the wire (repeatable).
   --regtest            Accelerated companion/Layer-D timings (testing only; gated).
   --leech-only         Disable uploading (debug).
   --no-index           Don't index downloaded content at all.
@@ -154,10 +159,18 @@ Flags for 'create':
   --data-dir <path>    With --seed, session-state directory.
   --no-dht             With --seed, disable DHT + port mapping (direct peers).
 
-Flags for 'status', 'files', 'confirm' and 'flag':
+Every command also has its own help with a runnable example:
+  swartznet <command> --help          (e.g. swartznet search --help)
+
+Flags for 'status', 'files', 'index', 'confirm' and 'flag':
 
   --api-addr <addr>    Address of the running swartznet HTTP API (default: localhost:7654).
-  --json               Emit JSON instead of text ('status' and 'files' only).
+  --json               Emit JSON instead of text ('status', 'files' and 'index' only).
+
+Flags for 'trust' (offline):
+
+  --file <path>        Override the trust.json path (list, add, remove).
+  --json               With 'trust list': emit JSON.
 
 Flags for 'search':
 
@@ -169,9 +182,10 @@ Flags for 'search':
   --dht-timeout-ms <n> Layer-D timeout (default: 5000).
   --api-addr <addr>    Daemon HTTP API address (default: localhost:7654).
   --index-dir <path>   Bleve index directory for a direct (no-daemon) local search.
+                       Errors if a running daemon holds it (never answers from another index).
   --json               Emit JSON instead of text.
 
-  Example: swartznet search --dht --json new ubuntu
+  Example: swartznet search --dht --json new ubuntu   (flags may come before or after the words)
 
 Flags for 'crawl-probe':
 
@@ -204,8 +218,9 @@ Flags for 'aggregate build' (offline; no daemon/DHT):
   --piece-size <n>     Piece size, MUST match the wrapping .torrent (default 16384).
   --pow-bits <n>       Hashcash difficulty (0 = none; refused above 40).
 
-  aggregate inspect <file>        Print trailer metadata (fails on bad magic/sig).
-  aggregate find [--verify] <file> <prefix>   Prefix query (--verify re-derives fingerprint).
+  aggregate inspect [--piece-size <n>] <file>   Print trailer metadata (fails on bad magic/sig).
+  aggregate find [--piece-size <n>] [--verify] <file> <prefix>
+                       Prefix query (--verify re-derives fingerprint).
 
   Example: swartznet aggregate build --in=recs.jsonl --out=idx.snagg --seq=7 --pow-bits=20
 
@@ -290,70 +305,60 @@ func parseErrExit(err error) int {
 }
 
 // parseFlagsAllowingLeadingPositionals parses fs while accepting a command's
-// positional argument(s) interleaved with its flags, in ANY order. Go's flag
-// package stops at the first non-flag argument, so `cmd <positional> --flag v`
-// would leave --flag unparsed and the flag ignored (or a usage error). This
-// does a two-pass split:
-//
-//  1. Pass one walks the args, collecting every flag token (and, for `--name
-//     value` / `--name=value` forms, its value) into a flag-only list, and
-//     every non-flag token into a positional list, preserving each group's
-//     original order.
-//  2. Pass two hands the flag-only list to fs.Parse.
-//
-// The returned positionals are the non-flag tokens in their original relative
-// order, so `swartznet files <ih> --json`, `swartznet files --json <ih>`, and
-// `swartznet search ubuntu --json` all behave identically to putting flags
-// first — matching what the commands' usage strings show. A `-` (stdin marker)
-// and `--` (explicit end-of-flags) are treated as positional / terminator
-// respectively. Unknown flags still surface as parse errors from fs.Parse.
+// positional argument(s) anywhere among its flags. Go's flag package stops at
+// the first non-flag argument, so `cmd <positional> --flag v` would leave
+// --flag unparsed. This walks the arguments, separating flag tokens (with
+// their values) from positionals, parses only the flags, and returns the
+// positionals in their original order. Flag arity comes from the FlagSet: a
+// boolean flag never consumes the next token (so `search --json ubuntu
+// --limit 5` keeps `--limit 5` a flag), a value flag does, "--name=v" is
+// self-contained, "--" ends flag parsing, and an unknown flag consumes
+// nothing so fs.Parse reports it.
 func parseFlagsAllowingLeadingPositionals(fs *flag.FlagSet, args []string) ([]string, error) {
-	var flagArgs, positional []string
+	var flags []string
+	pos := []string{}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		switch {
-		case a == "--":
-			// Everything after an explicit terminator is positional.
-			positional = append(positional, args[i+1:]...)
-			i = len(args)
-		case a == "-" || !strings.HasPrefix(a, "-") || a == "":
-			// A bare "-" is the stdin marker (a positional); so is any
-			// non-flag token and the empty string.
-			positional = append(positional, a)
-		case strings.HasPrefix(a, "--") || strings.HasPrefix(a, "-"):
-			// A flag token. If it is `--name=value` it is self-contained;
-			// otherwise it MAY consume the next arg as its value. Whether the
-			// flag actually takes a value is decided by fs.Parse in pass two —
-			// here we only decide whether to PULL the next token. Pulling is
-			// safe: if the flag is boolean, fs.Parse sees `--flag` followed by
-			// a non-flag and (because the non-flag was already removed from
-			// this list) does not treat it as the flag's value.
-			flagArgs = append(flagArgs, a)
-			if !strings.Contains(a, "=") {
-				// Peek: if the next token exists and is NOT itself a flag, it
-				// is this flag's value. If it IS a flag (or absent), the flag
-				// is boolean and takes nothing. An EMPTY next token is a valid
-				// value (`--api-addr ""` disables the API), so it is pulled too.
-				if i+1 < len(args) {
-					next := args[i+1]
-					if next == "" || (!strings.HasPrefix(next, "-") && next != "--") {
-						flagArgs = append(flagArgs, next)
-						i++
-					}
-				}
-			}
+		if a == "--" {
+			pos = append(pos, args[i+1:]...)
+			break
+		}
+		if len(a) < 2 || a[0] != '-' { // "", "-" and plain words are positionals
+			pos = append(pos, a)
+			continue
+		}
+		flags = append(flags, a)
+		name := strings.TrimLeft(a, "-")
+		if strings.Contains(name, "=") {
+			continue
+		}
+		f := fs.Lookup(name)
+		if f == nil {
+			continue
+		}
+		if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && bf.IsBoolFlag() {
+			continue
+		}
+		if i+1 < len(args) {
+			i++
+			flags = append(flags, args[i])
 		}
 	}
-	if err := fs.Parse(flagArgs); err != nil {
+	if err := fs.Parse(flags); err != nil {
 		return nil, err
 	}
-	// fs.Parse may itself have consumed trailing positionals from flagArgs if a
-	// value was mis-pulled; append any leftovers the flag pass did not see. They
-	// cannot exist (every non-flag went to `positional`), but guard anyway.
-	out := make([]string, 0, len(positional)+fs.NArg())
-	out = append(out, positional...)
-	out = append(out, fs.Args()...)
-	return out, nil
+	return pos, nil
+}
+
+// setHelp gives a FlagSet a per-command --help: synopsis, description, flags
+// and a runnable example, so `swartznet <cmd> --help` is self-sufficient.
+func setHelp(fs *flag.FlagSet, usage, desc, example string) {
+	fs.Usage = func() {
+		w := fs.Output()
+		fmt.Fprintf(w, "Usage: swartznet %s\n\n%s\n\nFlags:\n", usage, desc)
+		fs.PrintDefaults()
+		fmt.Fprintf(w, "\nExample:\n  %s\n", example)
+	}
 }
 
 // reportRunErr maps a command's terminal error to an exit code: nil → 0,

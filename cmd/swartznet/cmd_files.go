@@ -20,6 +20,7 @@ import (
 func cmdFiles(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("files", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	setHelp(fs, "files <infohash> [<index> <none|normal|high>]", "List a torrent's files, or set one file's download priority.", `swartznet files 0123456789abcdef0123456789abcdef01234567 0 high`)
 	apiAddr := fs.String("api-addr", "localhost:7654", "address of the running swartznet HTTP API")
 	asJSON := fs.Bool("json", false, "emit JSON instead of a table")
 	pos, err := parseFlagsAllowingLeadingPositionals(fs, args)

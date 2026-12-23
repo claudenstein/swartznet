@@ -13,6 +13,7 @@ func TestAssetsContainsEveryModule(t *testing.T) {
 	want := []string{
 		"index.html",
 		"static/style.css",
+		"static/favicon.svg",
 		"static/app.js",
 		"static/api.js",
 		"static/util.js",

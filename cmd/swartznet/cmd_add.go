@@ -29,6 +29,7 @@ func cmdAdd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 func addWithContext(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("add", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	setHelp(fs, "add <magnet | path.torrent | infohash | ->", "Add a torrent and run the node until Ctrl-C. This command IS the daemon: it\nstarts the engine, the search index and the HTTP API/web UI.", `swartznet add --port 0 "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"`)
 	dataDir := fs.String("data-dir", "", "data directory for downloaded content")
 	indexDir := fs.String("index-dir", "", "search index directory (default: XDG data dir)")
 	port := fs.Int("port", -1, "listen port (0 = OS-assigned)")
@@ -47,9 +48,6 @@ func addWithContext(ctx context.Context, args []string, stdin io.Reader, stdout,
 	fs.Var(&rvCommunities, "rendezvous-community", "join a PRIVATE rendezvous swarm derived from a shared secret, so only secret-holders meet (repeat for multiple; the secret is never sent on the wire)")
 	dhtInsecure := fs.Bool("dht-insecure", false, "disable BEP-42 node-ID security (TESTING ONLY; needed for private DHTs)")
 	regtest := fs.Bool("regtest", false, "accelerated companion/Layer-D publisher timings (TESTING ONLY — never run against mainnet)")
-	// Positional target may appear before OR after the flags (see
-	// parseFlagsAllowingLeadingPositionals); `add <target> --flag` is exactly
-	// the ordering the help text shows.
 	pos, err := parseFlagsAllowingLeadingPositionals(fs, args)
 	if err != nil {
 		return parseErrExit(err)
