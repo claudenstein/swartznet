@@ -18,8 +18,9 @@ sockets, but a controlled environment.
   docker ps              # verify: should not say "permission denied"
   ```
 
-> **Port conflicts:** the scenarios use fixed ports 17654, 17655, and 17656
-> on localhost. Stop any other process using those ports before running.
+> **Port conflicts:** the scenarios use fixed ports 27654, 27655, and 27656
+> on 127.0.0.1 only (Docker bypasses the host firewall, so never publish them
+> on 0.0.0.0). Stop any other process using those ports before running.
 
 ## Quick start — driver script (recommended)
 
@@ -62,6 +63,12 @@ The driver script:
 6. Writes per-run output to `testbed/results/<scenario>-<timestamp>.log`.
 7. Prints a scoreboard at the end.
 
+The three stacks (s1-s5, s6-s11, s12) do not share names, subnets or ports, so
+three driver runs can overlap, one per stack. Build the testbed binary first.
+
+The daemon answers only loopback `Host` headers (DNS-rebinding guard), so probes
+that address a node by name send `-H "Host: localhost:7654"`.
+
 ## Manual operation
 
 ```bash
@@ -103,21 +110,21 @@ container at startup via `testbed/entrypoint.sh`. Containers need
 
 | Container  | Hostname | Static IP  | API port | Role |
 |------------|----------|------------|----------|------|
-| sn-seed-1  | seed-1   | 172.27.0.2 | 17654    | ROLE=seed, pre-populated with fixture content |
-| sn-seed-2  | seed-2   | 172.27.0.3 | 17655    | ROLE=seed, same content as seed-1 |
-| sn-leech-1 | leech-1  | 172.27.0.4 | 17656    | ROLE=leech, `x.pe=172.27.0.2:42069&x.pe=172.27.0.3:42069` |
+| sn-seed-1  | seed-1   | 172.27.0.2 | 27654    | ROLE=seed, pre-populated with fixture content |
+| sn-seed-2  | seed-2   | 172.27.0.3 | 27655    | ROLE=seed, same content as seed-1 |
+| sn-leech-1 | leech-1  | 172.27.0.4 | 27656    | ROLE=leech, `x.pe=172.27.0.2:42069&x.pe=172.27.0.3:42069` |
 
 **6-node swarm stack** (`docker-compose.swarm.yml` — scenarios s6, s7):
 
 | Container        | Hostname | Static IP    | API port | Role |
 |------------------|----------|--------------|----------|------|
-| sn-swarm-seed-1  | seed-1   | 172.28.0.2   | 17664    | ROLE=seed, pre-populated with the 4-MiB swarm fixture |
-| sn-swarm-seed-2  | seed-2   | 172.28.0.3   | 17665    | ROLE=seed, same content |
-| sn-swarm-leech-1 | leech-1  | 172.28.0.4   | 17666    | ROLE=leech, `x.pe=` hints to every other node |
-| sn-swarm-leech-2 | leech-2  | 172.28.0.5   | 17667    | ROLE=leech, `x.pe=` hints to every other node |
-| sn-swarm-leech-3 | leech-3  | 172.28.0.6   | 17668    | ROLE=leech, `x.pe=` hints to every other node |
-| sn-swarm-leech-4 | leech-4  | 172.28.0.7   | 17669    | ROLE=leech, `x.pe=` hints to every other node |
-| sn-swarm-leech-5 | leech-5  | 172.28.0.8   | 17670    | ROLE=leech, **late-joiner** (compose profile `late-joiner` — only started by s9), `x.pe=` hints to every node so it can source from ex-leeches after seeds are gone |
+| sn-swarm-seed-1  | seed-1   | 172.28.0.2   | 27664    | ROLE=seed, pre-populated with the 4-MiB swarm fixture |
+| sn-swarm-seed-2  | seed-2   | 172.28.0.3   | 27665    | ROLE=seed, same content |
+| sn-swarm-leech-1 | leech-1  | 172.28.0.4   | 27666    | ROLE=leech, `x.pe=` hints to every other node |
+| sn-swarm-leech-2 | leech-2  | 172.28.0.5   | 27667    | ROLE=leech, `x.pe=` hints to every other node |
+| sn-swarm-leech-3 | leech-3  | 172.28.0.6   | 27668    | ROLE=leech, `x.pe=` hints to every other node |
+| sn-swarm-leech-4 | leech-4  | 172.28.0.7   | 27669    | ROLE=leech, `x.pe=` hints to every other node |
+| sn-swarm-leech-5 | leech-5  | 172.28.0.8   | 27670    | ROLE=leech, **late-joiner** (compose profile `late-joiner` — only started by s9), `x.pe=` hints to every node so it can source from ex-leeches after seeds are gone |
 | sn-swarm-vanilla-leech | vanilla-leech | 172.28.0.9 | — | **Vanilla BT client** (compose profile `vanilla` — only started by s11), stock `anacrolix/torrent` CLI built from upstream without any SwartzNet extensions; proves wire-compat by downloading from SwartzNet peers using BEP-3/9/10 only |
 
 The swarm stack pins IPs in a dedicated `172.28.0.0/24` IPAM subnet
@@ -129,7 +136,7 @@ keep the hint path unambiguous. The swarm fixture lives in
 chapters).
 
 **UFW interaction.** `docker-compose.yml`'s published ports
-(17654-17656 and 17664-17669) only work host-side if the kernel
+(27654-27656 and 27664-27669) only work host-side if the kernel
 FORWARD chain accepts bridge traffic. On stock Ubuntu
 (`/etc/default/ufw` ships with `DEFAULT_FORWARD_POLICY="DROP"`)
 host → container HTTP requests are RST'd even though the TCP
@@ -190,8 +197,8 @@ Each run writes to `testbed/results/<scenario>-<YYYYMMDD-HHMMSS>.log`:
 [docker compose up output]
 [docker wait output]
 === S2: lossy-network 3-node search scenario ===
-PASS: http://localhost:17654 healthz (lossy profile)
-PASS: http://localhost:17655 healthz (lossy profile)
+PASS: http://localhost:27654 healthz (lossy profile)
+PASS: http://localhost:27655 healthz (lossy profile)
 ...
 === S2: all checks passed (lossy profile) ===
 [docker compose down output]

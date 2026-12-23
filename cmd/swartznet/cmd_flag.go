@@ -29,6 +29,8 @@ func cmdFlag(args []string, stdout, stderr io.Writer) int {
 func confirmFlag(action string, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet(action, flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	verb := map[string]string{"confirm": "Mark a hit as good: adds the torrent to the known-good filter.", "flag": "Report a hit as bad: demotes the indexers that attributed it."}[action]
+	setHelp(fs, action+" <infohash> [--api-addr <addr>]", verb, "swartznet "+action+" 0123456789abcdef0123456789abcdef01234567")
 	apiAddr := fs.String("api-addr", "localhost:7654", "address of the running swartznet HTTP API")
 	pos, err := parseFlagsAllowingLeadingPositionals(fs, args)
 	if err != nil {

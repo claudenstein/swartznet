@@ -47,8 +47,11 @@ Load-bearing consequences, carried over verbatim from the GUI discipline:
    `subscriber`, `reputation.top_indexers` are always `[]` when empty.
 3. **`omitempty` fields may be absent.** Treat missing as the zero value: `indexed_files`,
    `index_extracted`, `signed_by`, `trusted_publisher` on a torrent; `file_index` on a
-   content hit (absent ⇒ **index 0**, a frozen quirk); the whole `dht`/`bloom`/`reputation`
-   blocks on `/status` (absent `dht` ⇒ **DHT disabled**, not "0 nodes").
+   content hit (absent ⇒ **index 0**, a frozen quirk); the whole
+   `dht`/`bloom`/`reputation`/`rendezvous` blocks on `/status` (absent `dht` ⇒ **DHT
+   disabled**, not "0 nodes"; absent `rendezvous` ⇒ **discovery off**). The
+   `rendezvous` block reports counts only (`swarms`, `peer_gossip`) — never the
+   topic strings or community secrets.
 4. **Merge/PATCH endpoints use pointer semantics.** For `/config/rate-limit`, `/config/queue`,
    `/capabilities`: **omit** a field to leave it unchanged; **send** it to set it. Sending
    `0`/`false` is a real value (`0` = unlimited for rate/queue caps). Always trust the
@@ -172,7 +175,7 @@ handle their 503 as a disabled section, not a page error.
 | About | reuse `GET /healthz` + `GET /status` | — | version + `publisher.pubkey`; static license line `Apache-2.0 (SwartzNet) · engine anacrolix/torrent: MPL-2.0`. |
 
 Sharing maps to GUI `settings.go`: the GUI's "Answer local-index queries" checkbox ⇔
-`share_local` 0↔2; expose the full tri-state (0 off / 1 in-swarm / 2 full) since the API
+`share_local` 0↔2; expose the full tri-state (0 off / 1 torrents in common / 2 full) since the API
 supports it. Use `PATCH` (not POST) as the primary verb per the contract; POST is only an
 alias.
 
@@ -193,7 +196,10 @@ One card per `local.hits[]` element:
 - If `doc_type == "content"`: show `file_path`, `mime`, `extractor` (all omitempty);
   `file_index` **absent ⇒ 0**.
 - `fragments` (omitempty, `{field: [html-ish strings]}`) — render highlight snippets when
-  `highlight:true` was sent; escape then re-emphasize, never inject raw.
+  `highlight:true` was sent. The server (Bleve's html highlighter) has **already escaped** every
+  character of the text and its only markup is the literal `<mark>`/`</mark>`: the client splits on
+  those two tokens, decodes each run once (`fragmentParts`/`decodeEntities` in `util.js`) and builds
+  text nodes + `<mark>` elements. Never escape again (that showed `don&#39;t`) and never use innerHTML.
 - Actions: **Confirm** / **Flag** (→ §3.2), keyed by `infohash`.
 
 **Group S — Swarm (`sn_search` peer-wire).** Rendered only if `swarm:true` was requested.
@@ -235,11 +241,14 @@ internal/httpapi/web/
   embed.go                 # unchanged (frozen embed contract)
   index.html               # shell: <header> tabs, <main id="view">, module script tag
   static/
+    favicon.svg            # tab icon (same-origin: the CSP forbids data: URIs)
+    favicon.svg            # tab icon (same-origin: the CSP forbids data: URIs)
     style.css              # theme-aware (prefers-color-scheme), mobile-first, one stylesheet
     app.js                 # entry: hash router, tab lifecycle, poll-loop mgr, boot
     api.js                 # thin fetch layer: one function per endpoint (§ list below)
     util.js                # humanBytes, shortHex(16/8), fmtRate, timeAgo, isHex40/64,
-                           #   escapeHtml, el() DOM helper, toast(), badge()
+                           #   escapeHtml, el() DOM helper, toast(), badge(),
+                           #   fragmentParts/fragmentNodes (highlight), emptyState(), pieceBar()
     pages/
       downloads.js         # renderDownloads(container): list, add dialog, row actions, file drawer
       search.js            # renderSearch(container): form + three-group renderer (§4)
@@ -286,11 +295,30 @@ followPublisher(pubkey, label)       POST /companion/follow
 unfollowPublisher(pubkey)            POST /companion/unfollow
 ```
 
-**Theming / responsiveness:** one `style.css`, mobile-first, using `prefers-color-scheme`
-for dark/light (CSS custom properties for palette). Tab bar collapses to a horizontal scroll
-on narrow widths; the torrent/file lists and the reputation/keyword tables live in
-`overflow-x:auto` wrappers so the page body never scrolls sideways. Progress bars are plain
-`<progress>`/styled `<div>` — no canvas. No JS animation library.
+**Theming / responsiveness:** one `style.css`, mobile-first, matching the native GUI's look:
+indigo surfaces and an amber accent, dark by default with a `prefers-color-scheme: light`
+variant (CSS custom properties for the palette; every text/background pair is >= 4.5:1 in both
+schemes). The three search layers keep **one fixed hue each**: Local amber
+`#ffb84d`, Swarm mint `#4fd1b5`, DHT violet `#b79bff` (the values of `internal/gui/theme.go`,
+darkened in the light scheme), shown as a dot on the group heading, the
+layer toggle and the card's left edge (they never merge: three groups, three colours). Torrent
+progress is a **segmented piece bar** (a CSS mask cuts the fill into 6 px pieces; the API only
+reports a fraction, so segments are cosmetic). Empty states are dashed cards with a title and a
+hint (`emptyState()`), keyboard focus is an amber 2 px ring (`:focus-visible`), and the layout
+is usable from 375 px wide (tab bar scrolls, add/search rows stack, wide tables scroll inside
+their own `overflow-x:auto` wrapper). No canvas, no JS animation library.
+
+**Security headers and CSP.** Every response carries `X-Frame-Options: DENY`,
+`Content-Security-Policy: default-src 'self'; frame-ancestors 'none'; base-uri 'none';
+form-action 'self'` and `X-Content-Type-Options: nosniff` (`httpapi/secheaders.go`), so another
+site cannot frame the UI and trick a same-origin click. The UI therefore has **no inline script,
+no `style` attribute and no external origin**: visibility uses the `hidden` attribute and widths
+are written through CSSOM (`el.style.width`), which CSP allows. `web/web_ui_test.go` guards this.
+
+**Downloads polling.** The list is patched in place, keyed by infohash (and by file index in an
+open drawer), never rebuilt: an open priority dropdown, a focused button or a click in progress
+survives the 1 s poll, a `<select>` the user is working in is not touched, and the files of
+every expanded torrent are refetched on each poll so per-file progress stays live.
 
 `index.html` replaces the current placeholder: it keeps the frozen `<link rel="stylesheet"
 href="/static/style.css">`, adds `<script type="module" src="/static/app.js"></script>`, a

@@ -7,6 +7,243 @@ format follows [Keep a Changelog][kac]; the project follows
 [kac]: https://keepachangelog.com/en/1.1.0/
 [semver]: https://semver.org/spec/v2.0.0.html
 
+## Unreleased
+
+### Added
+
+- Publisher endorsements between nodes: `--endorse-trusted` (off by default) sends a signed list of the publishers you trust. A publisher vouched for by three nodes you already trust (trust list, `seeds.json` or earned reputation) is added to DHT searches. No trusted keys ship with the program.
+- `--layer-d-mode` selects the opt-in Aggregate modes, which no command could reach before.
+- `swartznet index unmarked` lists the torrents an old version indexed without recording whether they are private; `swartznet index <infohash> public|private` settles each one. API: `GET /index/unmarked`, `POST /index/privacy`.
+- Record sync is limited to 10 MiB per hour with each host.
+
+- Aggregate mode (opt-in, off by default): a node now opens record syncs itself, one at a time and at most every 5 minutes per host. In the default mode it still only answers them.
+- Sharing level "Only torrents in common" (`share_local` 1) now works: a peer is answered only about torrents it is connected to us for. Before, every query was refused. Private torrents stay withheld.
+
+### Fixed — follow-up to the full review (2026-12-23)
+
+- Record sync: a sync could be closed as complete while its last records were still being sent.
+- With an automatic port (`--port 0`), startup on Windows could fail when the chosen TCP port was reserved for UDP. Another port is now tried.
+- A magnet could stall when reconnecting to its only peer failed once. The reconnection is now retried for about 30 seconds.
+- **Finished downloads stay searchable.** The BitTorrent library drops the connection between two peers that both have the whole torrent. It is now kept when the peer speaks `sn_search`, and still closed otherwise.
+- A companion index is read only once it is verified and has its final name; on Windows the fetch could fail.
+- Testbed: the driver could exit without running anything when many source files were newer than its binary.
+- **Files are closed when no longer in use.** Every file of every torrent stayed open until the program ended: on Windows the files of a removed torrent could not be deleted, elsewhere deleting them freed no disk space, and truncating a shared file could crash the node.
+- On Windows, a finished download that something else had open at that moment gets its final name shortly after, instead of staying `.part` until the next start.
+- Privacy: a magnet no longer offers the search extension to its first peers before the metadata says whether the torrent is private. If it is public, those connections are reopened with search enabled. (The client name is still in the BitTorrent handshake, as with any client.)
+- GUI on Windows: creating a torrent from a folder path ending in `/` no longer proposes a file called `.torrent` inside it.
+- The whole test suite now also runs on Windows and macOS.
+
+- **DHT search finds other people's torrents again.** The publisher key a peer announces is now added to the DHT lookup (at most 128 keys, 8 per host). Before, a node only ever asked its own key.
+- Security: a few hosts can no longer hold all 16 sync slots. At the cap, a newcomer takes the oldest slot of the greediest host; sessions opened by peers are also limited to about 10 minutes in total, and per-host limits count an IPv6 /64 as one host.
+- Search: a fault of the local index is reported as a server error (500) instead of "bad query" (400).
+- Testbed: node APIs are published on 127.0.0.1 only. Docker bypasses the host firewall, so they were reachable from the LAN during a run.
+- Testbed: works again. Its nodes exited at once because `--regtest` needs `SWARTZNET_UNSAFE=1`. The driver now reports a container that exited immediately instead of waiting two minutes, and tears the stack down when interrupted.
+
+### Fixed — full review with adversarial verification (2026-12-23)
+
+- Layer D: refresh now re-announces every keyword (oldest first) so entries no longer lapse past the 2h BEP-44 TTL on large manifests.
+- Layer D: keywords over 64 bytes (e.g. unspaced CJK names) are skipped instead of failing every refresh and breaking queries.
+- Layer D: removing a torrent now cancels any queued or in-flight publish, so it is not re-announced.
+- Layer D: a refreshed hit is moved to the newest manifest slot and can no longer evict itself.
+- Companion: each snapshot has its own content-addressed backing file, so a failed pointer put no longer breaks the still-advertised seed. The decompression cap is lowered to 256 MiB with streaming decode.
+- Trust list and reputation tracker: concurrent saves can no longer persist a stale snapshot. Reputation load tolerates null records and uppercase keys.
+- Identity: first-run key creation can no longer overwrite a key created by a racing process. It falls back to an O_EXCL create on filesystems without hard links.
+- Docs: signing protocol error taxonomy and API names corrected.
+- Fixed: a responder with content sharing off no longer reports a total larger than the hits it returns; askers no longer ban such honest peers after 10 queries, and too-short queries are rejected locally instead of getting the asker banned.
+- Fixed: result hits from peers are normalised on decode (rank, counters, name length), so a hostile peer cannot skew merged rankings.
+- Security: rate limits on peer_announce and sn_peers, sn_peers address dedup, gossip re-broadcast once per connection, a global sync-session cap and a per-IP sync_begin limit.
+- Fixed: our own sn_peers frames are paced per recipient below the receiver's limit (excess deferred, not dropped), so a burst of peers joining no longer gets an honest node charged and banned.
+- Security: the record cache no longer lets peer records push out our own, enforces a per-publisher quota, and drops records dated outside 30 days past to 1 day future.
+- Fixed: peer address filter now also rejects CGNAT, reserved, benchmarking, NAT64, 6to4 and documentation ranges.
+- Fixed: the misbehavior ban table is swept and bounded instead of growing with every ephemeral port.
+- Fixed: feature frames that race ahead of a peer's announce are dropped instead of charged.
+- Changed: a sync responder stops at the negotiated max_bytes; SyncSession.Partial() reports an incomplete reconciliation.
+- Fixed: pause/resume over a full download queue no longer crashes the daemon; deselecting files while a torrent is paused or queued no longer hangs the node.
+- Fixed: a torrent's per-file selection (none/normal/high) survives pause, resume, queueing, promotion and restart (stored in session.json as `file_priorities`). File lists show that selection, also while the torrent is queued.
+- Fixed: a torrent whose selected files are all finished releases its queue slot and reports seeding; a resumed torrent no longer queues behind itself.
+- Security: companion-index fetches are written into their own directory, so a hostile file name cannot overwrite session.json or downloads.
+- Security: BEP-27 private torrents stay local: never minted into Aggregate records, published to Layer D, exported in companion indexes, answered over sn_search or gossiped. Index documents without the new private marker are withheld until re-indexed; local search still finds them.
+- Fixed: own Aggregate records are re-minted before the 30-day prune and keep a persisted timestamp across restarts. A failed PPMI pointer put no longer stops seeding the tree that the live pointer names.
+- Fixed: a corrupt session.json is kept as session.json.corrupt-<ts> instead of being overwritten; session writes are fsynced; magnet entries restore from their magnet when the torrents/ copy is lost.
+- Fixed: a single-file torrent larger than one piece is now recognised when its content is already in the data directory (the probe hashed the whole file against the first piece). A file declared empty must be empty on disk.
+- Fixed: sn_search peer tracking is per connection, so closing one connection no longer leaves a dead one resolved.
+- Security: DOCX/ODT extractors reject XML nested deeper than 256 elements (a ~64 KiB crafted file could allocate GiBs and kill the daemon).
+- Fixed: `Index.Stats()` no longer holds the index lock for the whole corpus scan, so a polling Status page does not starve search and indexing.
+- Fixed: invalid search queries answer 400 instead of 500; long single-line text is chunked on rune boundaries; `.ass`/`.ssa` subtitles are indexed.
+- CLI: a boolean flag no longer swallows the next word (`search --json ubuntu --limit 5`, `create --private ./dir -o x.torrent`). Every command has `--help` with a runnable example, and the top-level help lists every flag, rendezvous ones included.
+- CLI: `search --index-dir <dir>` always searches that index, and says so when it is locked, instead of silently answering from the daemon's; snippets print real characters instead of HTML entities.
+- Web UI: snippets are no longer double-escaped; the downloads list is patched in place, so open dropdowns and clicks survive the 1 s poll.
+- Web UI: new look with the GUI's palette and icon, a light scheme, one colour per search source, empty states, visible focus and a 375 px layout. Search hits can be downloaded from their card.
+- HTTP API: X-Frame-Options, a strict Content-Security-Policy and nosniff on every response; a long swarm/DHT search returns its JSON instead of being cut by the write deadline.
+- Daemon: `search --dht --limit N` honours the limit.
+- Test tooling: DoD scripts fail when a pinned test name matches nothing (`scripts/check-dod-test-names.sh`); `scripts/run-all-tests.sh` overlaps independent stages (`-j`, `--serial`, `--help`); the slow index and extractor tests take seconds instead of minutes.
+- CI: a release needs the test workflow; added a Windows/macOS compile check and a nightly run of the multi-client scenarios and the DoD sweep.
+
+### Changed — native GUI redesign (2026-12-23)
+
+- New look and layout: a sidebar with live rates, an indigo and amber palette, a
+  new icon, and one fixed colour per search source (your index, peers, DHT).
+  Downloads rows show a piece bar, state, rates and time left and truncate
+  instead of overlapping. Status has headline numbers and a transfer graph.
+- **Search** shows the matching text of hits inside files, and every hit can now
+  be downloaded from its card; before, a result could only be confirmed or
+  flagged. Enter no longer starts a second search while one is running.
+- **Companion** can unfollow, copy your key, and lists publishers in a stable
+  order (it followed Go map order and reshuffled every 3 s). Its poll now has the
+  same teardown guard as the other pages.
+- **Settings:** a mistyped limit was read as 0 and silently removed the limit. All
+  fields are now validated before any is applied. Limits are entered in KiB/s.
+- **Files** opens a per-file list with progress and priority (Skip, Normal, High),
+  which docs/08 already described and only the web UI had.
+- **Remove** asks for confirmation. The highlighted row now follows its torrent
+  when the list shifts, and buttons are enabled only when they apply.
+- Closing the window hides it at once and stops the node in the background.
+- Tests: GUI statement coverage 25% to 69%, including an offscreen render of
+  every page (`SWARTZNET_GUI_SHOTS`). README and docs/08 no longer describe a tray
+  icon, notifications or GUI flags that do not exist.
+
+### Fixed — second review pass: remaining nits + GUI polish (2026-12-17)
+
+Follow-up to the first review pass above, clearing the deferred nit/coverage
+backlog and polishing the native GUI. Every change has a regression test; the
+tree is `gofmt`/`go vet`/`go mod tidy` clean and race-clean, and the pure-Go
+tree cross-compiles for Windows.
+
+- **Engine:** `FetchCompanionTorrent` validates and returns the file under
+  `BestName()` (prefers `name.utf-8`), matching where anacrolix actually writes
+  it — a crafted companion whose `name.utf-8` differs from `name` no longer
+  passes validation but resolves to a different path. `AddTorrentMetaInfo`
+  backfills a caller-built metainfo's missing `InfoBytes` from the live torrent
+  before persisting the session copy, so an info-less `.torrent` can never be
+  written (which would fail `metainfo.Load` on every restore). The session's
+  test-only `update` is documented as such.
+- **swarmsearch:** the wire `rank` field is now a RELATIVE 0-1000 score
+  (normalized by the max in the result set) instead of a saturating
+  `int(rawBleveScore*1000)` that clamped every real hit to 1000; inbound
+  `sn_search` result frames are decode-bounded; `sn_peers` v4/v6 cap-straddle and
+  v6 dial-string bracketing are pinned by tests.
+- **dhtindex:** `fitHitToCap` truncates a hit name on a rune boundary (no more
+  mojibake from a split multi-byte rune); the Layer-D publisher publishes inline
+  on queue overflow instead of dropping; companion content fingerprints are
+  combined cancellation-free (order-independent, no XOR-cancel collision).
+- **companion/daemon:** the follow file is written via a unique tempfile + rename
+  (no cross-process torn write); the 10k-follow write/read size symmetry is
+  pinned.
+- **GUI:** the ShareLocal sharing pref is a tri-state SELECT (off / in-swarm /
+  full) instead of a checkbox that silently upgraded an in-swarm-only node to a
+  full local index on any save; the Downloads tab gains an Index/Unindex toggle
+  and richer rows (indexing progress, rates, trusted-publisher mark); poll
+  goroutines no longer touch the engine mid-teardown.
+- **CLI/HTTP:** `search` no longer creates an empty Bleve index as a side effect
+  and probes a running daemon first (no more 3s lock-probe latency on the common
+  daemon-up path); the server's default search limit is aligned to 20 (matching
+  CLI/GUI/web/indexer); the GUI create dialog pre-flights the output directory;
+  `confirm_flag` uses `admission.UnknownPrior` instead of a hardcoded 0.5.
+- **Docs/tests:** docs/06 reconciled to the shipped rate-limit policy, reject-code
+  overload, and reference-implementation file list; the Unix-only signal test is
+  build-tagged so the CLI tests compile on Windows.
+
+### Fixed — whole-codebase review pass: content adoption, queue starvation, and a batch of hardening fixes (2026-12-17)
+
+A full codebase review (engine, the three search layers, companion,
+rendezvous, daemon, HTTP API, CLI, GUI, identity/trust/reputation) plus an
+end-to-end run of the shipped binaries surfaced one user-facing malfunction
+and a set of important latent bugs. All are fixed with regression tests; the
+tree is `gofmt`/`go vet` clean, `go mod tidy`-stable, and race-clean.
+
+- **Re-adding a `.torrent` whose content you already have now seeds in place
+  instead of sitting at 0% forever.** The plain `.torrent` add path handed the
+  metainfo to anacrolix with its default storage layout (`<DataDir>/<name>/…`)
+  and never rehashed existing data, so a user who already held the content
+  under `DataDir` (a seed-in-place session, a moved library, a large pre-seeded
+  dump) saw `0%` indefinitely and — because the session row carried no
+  `data_path` — never seeded after a restart either. `AddTorrentBytes` now runs
+  a **conservative, side-effect-free adoption probe** before the first add: it
+  checks `<DataDir>/<torrent-name>` for the torrent's *exact* file list (every
+  file present at its exact length, no extra files, and the first piece
+  re-hashed against the torrent's piece hash) and, on a match, seeds in place
+  and persists `data_path`/`content_name`. Any doubt — partial/stale layout,
+  same-name-but-different-content, a v2-hybrid torrent, a probe timeout — falls
+  through to the normal download path. Content is never moved or rewritten.
+- **Rendezvous swarms and in-flight companion fetches no longer consume
+  download-queue slots.** `isActive` counted any metadata-less handle as active,
+  so each joined rendezvous swarm (default-on when the DHT is up) permanently
+  ate a slot against `max_active_downloads` — silently starving real downloads
+  with the cap looking "full" and no visible cause (rendezvous is hidden from
+  the torrent list). Companion handles are excluded too: the fetcher owns their
+  download lifecycle, and routing them through the queue manager raced the
+  fetcher's `DownloadAll` (a full cap would `DisallowDataDownload` + zero the
+  priorities mid-fetch).
+- **`sn_search` peer state survives a shared-peer disconnect.** The peer
+  tracker was keyed by remote address with a single slot, so two torrents
+  downloading from the same peer (routine) shared one entry — closing EITHER
+  connection wiped sn_search support, rate-limit, and ban accounting for the
+  peer still connected on the other. The tracker is now ref-counted per address
+  and only the final teardown clears the swarmsearch state.
+- **Inbound `sn_search` result frames are bounded.** The decode side now matches
+  the documented responder cap (docs/06): a frame over `MaxResultBytes` is
+  rejected before deep decode, and the hit / per-hit match lists are truncated
+  to `MaxResultHits` / `MaxMatchesPerHit`. Previously a single multi-megabyte
+  `msg_type=1` frame forced unbounded decode + merge work on the local index.
+- **Layer-D publisher no longer drops a task on queue overflow.** `Submit` used
+  to drop with a warning when the 64-deep queue was full, and the "the next
+  refresh tick will recover it" comment was false — a dropped task never reached
+  the manifest, so the refresh tick (which only re-announces manifest entries)
+  could never pick it up. Overflow tasks are now published synchronously, so a
+  publish burst (e.g. a session restore) cannot make a torrent permanently
+  undiscoverable under its keywords.
+- **The node identity survives on Windows.** The load gate demanded exactly
+  `0600` permission bits, but Windows has no Unix mode bits (`os.Stat` reports
+  `0666`, `os.Chmod` cannot set `0600`), so the shipped `windows-amd64` build
+  rejected its own key file on the second run and silently lost the publisher
+  pubkey, Layer-D publishing, and signing. The exact-mode gate is now Unix-only;
+  Windows enforces "not read-only" instead. The identity tests no longer reference
+  `syscall.Umask` unconditionally (the package's tests now compile on Windows).
+- **CLI flags are accepted in any position.** `add`, `search`, `index`, and
+  `trust remove` used Go's raw `flag.Parse`, which stops at the first positional
+  — so `swartznet add <target> --flag` (the ordering the help text shows) and
+  `swartznet search ubuntu --json` silently dropped the flag (and folded it into
+  the query). A shared two-pass parser now splits positionals from flags in any
+  order, including `--name value`, `--name=value`, negative numeric values, and
+  an explicit `--` terminator.
+- **`swartznet status` shows per-keyword publisher state.** `GET /status`
+  carries only the Layer-D totals (the per-keyword list is reserved for
+  `GET /publish`), so the CLI's per-keyword branch was dead code and a node with
+  published keywords still read "(no keywords published yet)". `status` now
+  best-effort fetches `/publish` and merges it in.
+- **Docs:** `docs/12` now states the community rendezvous derivation exactly as
+  shipped (`HMAC-SHA1(key=secret, msg="swartznet:rv:1")` — HMAC is not
+  symmetric) and pins golden vectors for the global/topic/community infohashes,
+  matching the ltepwire/dhtschema golden-vector discipline.
+
+## Capable-peer discovery — rendezvous + `sn_peers` PEX (2026-07-20)
+
+SwartzNet nodes can now **find each other** instead of only meeting by chance in
+a shared content swarm — all strictly mainline-compatible (no new reserved bit,
+DHT verb, or UDP port). Two complementary mechanisms:
+
+- **Rendezvous** (the substrate) — nodes join well-known **rendezvous infohashes**
+  on the ordinary mainline DHT (`announce_peer`/`get_peers`), meet there, and
+  negotiate `sn_search` over the standard handshake. Three flavours (all
+  deterministic): a public **global** swarm (default on; `--no-rendezvous` to opt
+  out), per-**topic** swarms (`--rendezvous-topic`, so peers into the same content
+  meet), and private **community** swarms (`--rendezvous-community`, an
+  HMAC-of-a-secret infohash only the group can compute — membership not publicly
+  enumerable). Implemented as metadata-less torrents that never download, index,
+  or appear in the torrent list. Specs: [`docs/12`](docs/12-rendezvous-draft.md).
+- **`sn_peers` PEX** (the densifier) — capable peers that advertise the new
+  `BitPeerGossip` capability gossip each other's addresses (LTEP msg_type 9), so
+  the overlay self-densifies; learned addresses are dialed within the rendezvous
+  swarms. Opt-in and consent-based (only peers that advertise the bit are
+  gossiped), with strict IP-sanity filtering (loopback/private/link-local/etc.
+  rejected on both send and receive — an SSRF guard) and a 32-address cap. A
+  vanilla peer never sees an `sn_peers` frame. Spec:
+  [`docs/13`](docs/13-bep-sn_peers-draft.md).
+
+Discovery state (rendezvous swarm count, gossip on/off) is surfaced in `/status`
+and all three frontends (CLI `status`, web UI, native GUI). Community secrets and
+topic strings are never logged or echoed.
+
 ## v0.9.0 — 2026-07-20 (preview release)
 
 First tagged build of the from-scratch rebuild. Pre-1.0 preview — the wire

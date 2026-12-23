@@ -41,6 +41,8 @@ func printTrustUsage(w io.Writer) {
 	fmt.Fprintln(w, "  trust add <pubkey> [<label>...]     trust a publisher (64-hex pubkey)")
 	fmt.Fprintln(w, "  trust remove <pubkey>               stop trusting a publisher")
 	fmt.Fprintln(w, "  --file <path>                       override the trust.json path")
+	fmt.Fprintln(w, "\nEach subcommand has its own help: swartznet trust add --help")
+	fmt.Fprintln(w, "\nExample:\n  swartznet trust list --json")
 }
 
 func openTrustStore(fs *flag.FlagSet, filePath string) (*trust.Store, error) {
@@ -54,6 +56,7 @@ func openTrustStore(fs *flag.FlagSet, filePath string) (*trust.Store, error) {
 func trustList(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("trust list", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	setHelp(fs, "trust list [--json] [--file <path>]", "List the trusted publishers (offline; reads trust.json, no daemon).", `swartznet trust list --json`)
 	filePath := fs.String("file", "", "override the trust.json path")
 	asJSON := fs.Bool("json", false, "emit JSON")
 	if err := fs.Parse(args); err != nil {
@@ -84,6 +87,7 @@ func trustList(args []string, stdout, stderr io.Writer) int {
 func trustAdd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("trust add", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	setHelp(fs, "trust add <pubkey> [<label>...] [--file <path>]", "Trust a publisher by its 64-hex pubkey (stored lowercase; offline, no daemon).", `swartznet trust add 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef official seed`)
 	filePath := fs.String("file", "", "override the trust.json path")
 	// Accept --file before OR after the positional pubkey/label. Without this,
 	// `trust add <pubkey> --file X` stops flag parsing at the pubkey and absorbs
@@ -116,15 +120,17 @@ func trustAdd(args []string, stdout, stderr io.Writer) int {
 func trustRemove(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("trust remove", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	setHelp(fs, "trust remove <pubkey> [--file <path>]", "Stop trusting a publisher (offline, no daemon).", `swartznet trust remove 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef`)
 	filePath := fs.String("file", "", "override the trust.json path")
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseFlagsAllowingLeadingPositionals(fs, args)
+	if err != nil {
 		return parseErrExit(err)
 	}
-	if fs.NArg() != 1 {
+	if len(pos) != 1 {
 		fmt.Fprintln(stderr, "usage: swartznet trust remove <pubkey>")
 		return exitUsage
 	}
-	pub := strings.ToLower(strings.TrimSpace(fs.Arg(0)))
+	pub := strings.ToLower(strings.TrimSpace(pos[0]))
 	store, err := openTrustStore(fs, *filePath)
 	if err != nil {
 		return reportRunErr(err, stderr)

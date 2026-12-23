@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -32,14 +33,24 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("swartznet-gui", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprint(stderr, "Usage: swartznet-gui [flags]\n\nNative SwartzNet GUI: runs the full node (engine, index, HTTP API/web UI) in a window.\n\nFlags:\n")
+		fs.PrintDefaults()
+		fmt.Fprint(stderr, "\nExample:\n  swartznet-gui --port 0 --api-addr localhost:7654\n")
+	}
 	dataDir := fs.String("data-dir", "", "data directory for downloaded content (default: XDG data dir)")
 	indexDir := fs.String("index-dir", "", "Bleve index directory (default: XDG data dir)")
 	port := fs.Int("port", -1, "BitTorrent listen port (0 = OS-assigned)")
 	noDHT := fs.Bool("no-dht", false, "disable the mainline DHT entirely")
 	noDHTPublish := fs.Bool("no-dht-publish", false, "stay on the DHT but suppress Layer-D publishing")
+	layerDMode := fs.String("layer-d-mode", "legacy", "DHT keyword publishing: legacy, composite (legacy + signed Aggregate index) or aggregatePPMI (Aggregate only; experimental)")
+	endorseTrusted := fs.Bool("endorse-trusted", false, "tell other nodes, signed with your identity, that you vouch for the first ten publishers in your trust list (reveals whom you trust)")
 	noIndex := fs.Bool("no-index", false, "don't index downloaded content at all")
 	apiAddr := fs.String("api-addr", "localhost:7654", "HTTP API listen address (empty to disable)")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) { // --help is a success, like the CLI
+			return 0
+		}
 		return 2
 	}
 
@@ -55,6 +66,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	cfg.DisableDHT = *noDHT
 	cfg.DisableDHTPublish = *noDHTPublish
+	cfg.LayerDMode = *layerDMode
+	cfg.EndorseTrusted = *endorseTrusted
 
 	log := newLogger(stderr)
 	d, err := daemon.New(context.Background(), daemon.Options{

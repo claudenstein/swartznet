@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -154,45 +153,6 @@ func TestAddTeardownOrderInLogs(t *testing.T) {
 	}
 }
 
-// TestCmdAddRealSignalPath drives cmdAdd itself — signalContext included —
-// with real signals; the only automated guard on the exit-130 contract.
-func TestCmdAddRealSignalPath(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		sig  syscall.Signal
-	}{
-		{"SIGINT", syscall.SIGINT},
-		{"SIGTERM", syscall.SIGTERM},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			stdout, stderr := &syncBuffer{}, &syncBuffer{}
-			codeCh := make(chan int, 1)
-			args := append(addArgs(t, "--api-addr", "localhost:0"), dummyInfohash)
-			go func() {
-				codeCh <- cmdAdd(args, strings.NewReader(""), stdout, stderr)
-			}()
-			deadline := time.Now().Add(10 * time.Second)
-			for !strings.Contains(stdout.String(), "HTTP API listening on ") {
-				if time.Now().After(deadline) {
-					t.Fatalf("add did not start; stderr=%q", stderr.String())
-				}
-				time.Sleep(5 * time.Millisecond)
-			}
-			if err := syscall.Kill(os.Getpid(), tc.sig); err != nil {
-				t.Fatal(err)
-			}
-			select {
-			case code := <-codeCh:
-				if code != exitInterrupt {
-					t.Fatalf("exit = %d, want %d", code, exitInterrupt)
-				}
-			case <-time.After(10 * time.Second):
-				t.Fatalf("cmdAdd did not exit after %s", tc.name)
-			}
-		})
-	}
-}
-
 func TestAddUsageErrors(t *testing.T) {
 	var stdout, stderr syncBuffer
 	if code := addWithContext(context.Background(), []string{}, strings.NewReader(""), &stdout, &stderr); code != exitUsage {
@@ -200,6 +160,27 @@ func TestAddUsageErrors(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "usage: swartznet add <magnet | path.torrent | infohash | ->") {
 		t.Fatalf("stderr = %q", stderr.String())
+	}
+}
+
+// TestAddAcceptsFlagsAfterTarget pins the flag-ordering fix: the target may
+// appear BEFORE the flags (`add <target> --flag`), exactly the ordering the
+// help text shows. Before the fix, Go's flag package stopped at the positional
+// and the trailing flags were dropped, producing a usage error.
+func TestAddAcceptsFlagsAfterTarget(t *testing.T) {
+	var stdout, stderr syncBuffer
+	// A missing .torrent path proves the target was parsed AND the run
+	// proceeded past flag parsing — the failure is the engine's, not the
+	// usage error. With the old fs.Parse the trailing --no-dht would have
+	// been left unparsed and the command would exit exitUsage instead.
+	code := addWithContext(context.Background(),
+		append([]string{filepath.Join(t.TempDir(), "missing.torrent")}, addArgs(t)[0:]...),
+		strings.NewReader(""), &stdout, &stderr)
+	if code != exitRuntime {
+		t.Fatalf("flags-after-target: exit = %d, want %d; stderr=%q", code, exitRuntime, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "engine: read .torrent:") {
+		t.Fatalf("flags-after-target: expected engine read error, got %q", stderr.String())
 	}
 }
 

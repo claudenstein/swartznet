@@ -53,7 +53,7 @@ pass() { echo "PASS: $1"; }
 # Runs curl inside $PROBER so we hit the swartznet docker bridge
 # network directly.
 api_get() {
-    docker exec "$PROBER" curl -sf --max-time 5 "http://$1:7654$2" 2>/dev/null
+    docker exec "$PROBER" curl -sf -H "Host: localhost:7654" --max-time 5 "http://$1:7654$2" 2>/dev/null
 }
 
 echo "=== S6: 6-node swarm piece-transfer (infohash=$FIXTURE_INFOHASH) ==="

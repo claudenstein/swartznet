@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -93,6 +94,9 @@ const (
 // concurrent use; Save is atomic via tempfile + rename.
 type Tracker struct {
 	mu sync.RWMutex
+	// saveMu orders concurrent Saves: snapshot+rename under one lock so an
+	// older snapshot never lands over a newer one.
+	saveMu sync.Mutex
 
 	path string
 	// Records is exported (lowercase JSON key "records") so tests
@@ -131,6 +135,20 @@ func LoadOrCreateTracker(path string) (*Tracker, error) {
 	if t.Records == nil {
 		t.Records = make(map[PubKeyHex]*Counters)
 	}
+	// A hand-edited or corrupt file can carry null records or mixed-case keys;
+	// a nil *Counters would panic on first use.
+	clean := make(map[PubKeyHex]*Counters, len(t.Records))
+	for k, r := range t.Records {
+		lk := PubKeyHex(strings.ToLower(string(k)))
+		if r == nil {
+			continue
+		}
+		if _, dup := clean[lk]; dup && lk != k {
+			continue
+		}
+		clean[lk] = r
+	}
+	t.Records = clean
 	t.path = path
 	return t, nil
 }
@@ -138,6 +156,8 @@ func LoadOrCreateTracker(path string) (*Tracker, error) {
 // Save persists the tracker. Atomic via tempfile + rename. No-op
 // for in-memory trackers (empty path). Mode 0600.
 func (t *Tracker) Save() error {
+	t.saveMu.Lock()
+	defer t.saveMu.Unlock()
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	if t.path == "" {
@@ -222,7 +242,7 @@ func (t *Tracker) RecordFlagged(pks ...PubKeyHex) {
 // none exists. Caller must hold t.mu.
 func (t *Tracker) touch(pk PubKeyHex) *Counters {
 	r, ok := t.Records[pk]
-	if !ok {
+	if !ok || r == nil {
 		now := time.Now()
 		r = &Counters{FirstSeen: now, LastUpdated: now}
 		t.Records[pk] = r
@@ -386,26 +406,41 @@ type SeedList struct {
 // Returns (imported, errors): imported is the count successfully
 // added; errors is a per-entry (or whole-file) list of failures.
 func (t *Tracker) LoadSeedList(path string) (int, []error) {
+	seeds, errs := ReadSeedList(path)
+	for _, s := range seeds {
+		t.MarkSeeded(PubKey(s.PubKey), s.Label)
+	}
+	return len(seeds), errs
+}
+
+// Seed is one decoded seed-list entry.
+type Seed struct {
+	PubKey [32]byte
+	Label  string
+}
+
+// ReadSeedList parses a seed-list file (see LoadSeedList for the rules).
+func ReadSeedList(path string) ([]Seed, []error) {
 	if path == "" {
-		return 0, nil
+		return nil, nil
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return 0, nil
+			return nil, nil
 		}
-		return 0, []error{fmt.Errorf("reputation: read seed list: %w", err)}
+		return nil, []error{fmt.Errorf("reputation: read seed list: %w", err)}
 	}
 	var list SeedList
 	if err := json.Unmarshal(raw, &list); err != nil {
-		return 0, []error{fmt.Errorf("reputation: parse seed list: %w", err)}
+		return nil, []error{fmt.Errorf("reputation: parse seed list: %w", err)}
 	}
 	if list.Version != 1 {
-		return 0, []error{fmt.Errorf("reputation: unsupported seed list version %d (want 1)", list.Version)}
+		return nil, []error{fmt.Errorf("reputation: unsupported seed list version %d (want 1)", list.Version)}
 	}
 	var (
-		imported int
-		errs     []error
+		seeds []Seed
+		errs  []error
 	)
 	for i, e := range list.Seeds {
 		raw, err := hex.DecodeString(e.PubKey)
@@ -413,14 +448,7 @@ func (t *Tracker) LoadSeedList(path string) (int, []error) {
 			errs = append(errs, fmt.Errorf("reputation: seed entry %d: bad pubkey %q", i, e.PubKey))
 			continue
 		}
-		// Store under the canonical lowercase-hex key derived from the
-		// decoded bytes; seed-list JSON may carry upper/mixed-case hex,
-		// but every lookup path queries the lowercase form, so we must
-		// normalize here or the seed bonus silently never fires.
-		var pk [32]byte
-		copy(pk[:], raw)
-		t.MarkSeeded(PubKey(pk), e.Label)
-		imported++
+		seeds = append(seeds, Seed{PubKey: [32]byte(raw), Label: e.Label})
 	}
-	return imported, errs
+	return seeds, errs
 }

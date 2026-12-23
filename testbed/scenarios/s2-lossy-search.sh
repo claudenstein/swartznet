@@ -25,8 +25,9 @@ HEALTHZ_WAIT=90   # seconds; lossy profile may drop first SYN(s)
 fail() { echo "FAIL: $1"; exit 1; }
 pass() { echo "PASS: $1"; }
 
+# Bounded retries: the lossy profile can stall one probe; a dead node still fails.
 api_get() {
-    docker exec "$PROBER" curl -sf --max-time 5 "http://$1:7654$2" 2>/dev/null
+    docker exec "$PROBER" curl -sf -H "Host: localhost:7654" --max-time 10 --retry 2 --retry-all-errors "http://$1:7654$2" 2>/dev/null
 }
 
 echo "=== S2: lossy-network 3-node search scenario ==="

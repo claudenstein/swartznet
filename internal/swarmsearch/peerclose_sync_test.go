@@ -13,7 +13,7 @@ func TestOnPeerClosedReleasesSyncSessions(t *testing.T) {
 	const addr = "203.0.113.7:6881"
 
 	s := NewSyncSession(7, RoleResponder, nil)
-	if !p.registerSyncSessionIfUnderCap(addr, s, MaxSyncSessionsPerPeer) {
+	if r, _ := p.registerSyncSessionIfUnderCap(addr, s, MaxSyncSessionsPerPeer); r != regOK {
 		t.Fatal("failed to register the session")
 	}
 	p.syncMu.Lock()
@@ -51,12 +51,12 @@ func TestReBeginStopsIncumbentPump(t *testing.T) {
 	const addr = "198.51.100.9:6881"
 
 	first := NewSyncSession(5, RoleResponder, nil)
-	if !p.registerSyncSessionIfUnderCap(addr, first, MaxSyncSessionsPerPeer) {
+	if r, _ := p.registerSyncSessionIfUnderCap(addr, first, MaxSyncSessionsPerPeer); r != regOK {
 		t.Fatal("register first session")
 	}
 	// A second sync_begin with the SAME txid replaces `first`.
 	second := NewSyncSession(5, RoleResponder, nil)
-	if !p.registerSyncSessionIfUnderCap(addr, second, MaxSyncSessionsPerPeer) {
+	if r, _ := p.registerSyncSessionIfUnderCap(addr, second, MaxSyncSessionsPerPeer); r != regOK {
 		t.Fatal("register re-begin session")
 	}
 

@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -192,10 +193,27 @@ func (a *companionAdapter) persistFollows() error {
 	if err != nil {
 		return fmt.Errorf("marshal follows: %w", err)
 	}
-	tmp := a.followPath + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	// A UNIQUE tempfile (not a fixed "<path>.tmp") so two daemons sharing the
+	// follow file (e.g. a CLI `add` and the GUI) never share a tmp inode and
+	// tear each other's writes — the same discipline trust.Store.save and the
+	// reputation Tracker/Bloom saves use (os.CreateTemp + rename).
+	dir := filepath.Dir(a.followPath)
+	f, err := os.CreateTemp(dir, filepath.Base(a.followPath)+".tmp-*")
+	if err != nil {
 		return fmt.Errorf("write tmp: %w", err)
 	}
+	tmp := f.Name()
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		_ = os.Remove(tmp)
+		return fmt.Errorf("write tmp: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("write tmp: %w", err)
+	}
+	// os.CreateTemp already creates the file at mode 0600, so no chmod is
+	// needed (matching trust.Store.save / the reputation saves).
 	if err := os.Rename(tmp, a.followPath); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("rename: %w", err)

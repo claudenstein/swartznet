@@ -24,6 +24,7 @@ const aggregatePoWCap = 40
 func cmdAggregateBuild(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("aggregate build", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	setHelp(fs, "aggregate build --out <file> [flags]", "Sign and pack JSONL records ({\"kw\":..,\"ih\":<40-hex>,\"t\":<unix>}) into a signed SNAGG B-tree (offline).", "swartznet aggregate build --in recs.jsonl --out idx.snagg --seq 7 --pow-bits 20")
 	inPath := fs.String("in", "-", "JSONL input file; '-' reads from stdin")
 	outPath := fs.String("out", "", "output path for the signed B-tree payload (required)")
 	keyPath := fs.String("key", "", "ed25519 identity file; defaults to the node's ~/.local/share/swartznet/identity.key")

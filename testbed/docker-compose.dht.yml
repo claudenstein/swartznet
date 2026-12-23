@@ -23,9 +23,9 @@
 #   scripts/run-testbed.sh s12   # DHT-formation + Layer-D lookup
 #
 # Ports on localhost:
-#   17680  seed-1 HTTP API  (also acts as DHT bootstrap)
-#   17681  seed-2 HTTP API
-#   17682-17685  leech-1..leech-4 HTTP API
+#   27680  seed-1 HTTP API  (also acts as DHT bootstrap)
+#   27681  seed-2 HTTP API
+#   27682-27685  leech-1..leech-4 HTTP API
 # (The scenario probes via `docker exec curl` over the internal
 # bridge, same UFW-independent pattern as s6..s11.)
 #
@@ -45,7 +45,7 @@ services:
       - NETEM_PROFILE=${NETEM_PROFILE:-}
       - ROLE=seed
     ports:
-      - "17680:7654"
+      - "127.0.0.1:27680:7654"
     volumes:
       - ./netem:/netem:ro
       - ./fixture-swarm:/fixture:ro
@@ -78,7 +78,7 @@ services:
       - NETEM_PROFILE=${NETEM_PROFILE:-}
       - ROLE=seed
     ports:
-      - "17681:7654"
+      - "127.0.0.1:27681:7654"
     volumes:
       - ./netem:/netem:ro
       - ./fixture-swarm:/fixture:ro
@@ -109,7 +109,7 @@ services:
       - NETEM_PROFILE=${NETEM_PROFILE:-}
       - ROLE=leech
     ports:
-      - "17682:7654"
+      - "127.0.0.1:27682:7654"
     volumes:
       - ./netem:/netem:ro
       - ./fixture-swarm:/fixture:ro
@@ -138,7 +138,7 @@ services:
       - NETEM_PROFILE=${NETEM_PROFILE:-}
       - ROLE=leech
     ports:
-      - "17683:7654"
+      - "127.0.0.1:27683:7654"
     volumes:
       - ./netem:/netem:ro
       - ./fixture-swarm:/fixture:ro
@@ -167,7 +167,7 @@ services:
       - NETEM_PROFILE=${NETEM_PROFILE:-}
       - ROLE=leech
     ports:
-      - "17684:7654"
+      - "127.0.0.1:27684:7654"
     volumes:
       - ./netem:/netem:ro
       - ./fixture-swarm:/fixture:ro
@@ -196,7 +196,7 @@ services:
       - NETEM_PROFILE=${NETEM_PROFILE:-}
       - ROLE=leech
     ports:
-      - "17685:7654"
+      - "127.0.0.1:27685:7654"
     volumes:
       - ./netem:/netem:ro
       - ./fixture-swarm:/fixture:ro

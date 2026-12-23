@@ -18,8 +18,27 @@ type State struct {
 
 	admitted        map[[32]byte]struct{}
 	anchorsAdmitted map[[32]byte]struct{}              // admitted anchors, exempt from the cap
-	endorsements    map[[32]byte]map[[32]byte]struct{} // candidate -> endorsers
+	statements      map[[32]byte]statement             // endorser -> its current list
+	endorsements    map[[32]byte]map[[32]byte]struct{} // candidate -> endorsers (index of statements)
 	observed        map[[32]byte]struct{}              // crawl-observed, not yet admitted
+}
+
+// statement is what one endorser currently vouches for.
+type statement struct {
+	at    int64
+	cands [][32]byte
+}
+
+// dropStatementLocked removes an endorser's statement and its votes. Caller holds
+// s.mu.
+func (s *State) dropStatementLocked(endorser [32]byte) {
+	for _, c := range s.statements[endorser].cands {
+		delete(s.endorsements[c], endorser)
+		if len(s.endorsements[c]) == 0 {
+			delete(s.endorsements, c)
+		}
+	}
+	delete(s.statements, endorser)
 }
 
 // newState builds an empty State bound to the validated anchor set.
@@ -28,6 +47,7 @@ func newState(anchorKeys [][32]byte) *State {
 		anchorKeys:      anchorKeys,
 		admitted:        make(map[[32]byte]struct{}),
 		anchorsAdmitted: make(map[[32]byte]struct{}),
+		statements:      make(map[[32]byte]statement),
 		endorsements:    make(map[[32]byte]map[[32]byte]struct{}),
 		observed:        make(map[[32]byte]struct{}),
 	}

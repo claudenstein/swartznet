@@ -159,3 +159,44 @@ func TestStatusRendersDHTBlockWhenPresent(t *testing.T) {
 		}
 	}
 }
+
+// TestStatusFetchesKeywordsFromPublish pins the serving-#4 fix: the real daemon
+// puts ONLY the Layer-D totals in GET /status and reserves the per-keyword list
+// for GET /publish. Before the fix, cmdStatus never fetched /publish, so the
+// per-keyword branch was dead code and a node WITH published keywords still
+// printed "(no keywords published yet)". This test serves the real two-endpoint
+// shape (totals in /status, keywords in /publish) and asserts the keyword table
+// renders.
+func TestStatusFetchesKeywordsFromPublish(t *testing.T) {
+	// /status carries totals only — exactly what the real daemon sends.
+	statusOnly := `{"local":{"indexed":false,"doc_count":0},"swarm":{"known_peers":0,"capable_peers":0},"publisher":{"total_keywords":1,"total_hits":4}}`
+	// /publish carries the per-keyword list.
+	publishDoc := `{"pubkey":"abcd","total_keywords":1,"total_hits":4,"keywords":[{"keyword":"ubuntu","hits_count":4,"publish_count":2,"last_published":"2026-07-17T00:00:00Z"}]}`
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/status":
+			_, _ = w.Write([]byte(statusOnly))
+		case "/publish":
+			_, _ = w.Write([]byte(publishDoc))
+		case "/torrents":
+			http.NotFound(w, r) // best-effort downloads fetch may 404; must not matter
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	addr := strings.TrimPrefix(srv.URL, "http://")
+
+	var stdout, stderr bytes.Buffer
+	if code := cmdStatus([]string{"--api-addr", addr}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("exit = %d; stderr=%s", code, stderr.String())
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "  per-keyword:") || !strings.Contains(out, "ubuntu") {
+		t.Fatalf("per-keyword table not rendered from /publish:\n%s", out)
+	}
+	if strings.Contains(out, "(no keywords published yet)") {
+		t.Fatal("empty-state line rendered despite published keywords")
+	}
+}

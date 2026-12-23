@@ -5,6 +5,16 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # release.yml calls this workflow so a tag never publishes on untested code.
+  workflow_call:
+  # Nightly: the timing-sensitive scenarios + the binary DoD scripts, which are
+  # too slow/flaky for every push but must not rot unseen.
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -44,6 +54,16 @@ jobs:
       - name: go vet
         run: go vet ./...
 
+      - name: Cross-platform compile (windows, darwin; GUI needs CGo and is built by release.yml)
+        run: |
+          pkgs=$(go list ./... | grep -Ev '/(gui|cmd/swartznet-gui)$|/internal/wirecompat/scenarios(/|$)')
+          for os in windows darwin; do
+            GOOS=$os CGO_ENABLED=0 go build -o /dev/null $pkgs
+          done
+
+      - name: DoD scripts still pin existing tests
+        run: bash scripts/check-dod-test-names.sh
+
       - name: go test -race
         run: |
           # Exclude internal/wirecompat/scenarios — timing-sensitive
@@ -55,3 +75,64 @@ jobs:
           pkgs=$(go list ./... | grep -Ev '/internal/wirecompat/scenarios(/|$)')
           go test -race -count=1 $pkgs
         timeout-minutes: 15
+
+  nightly:
+    name: scenarios + DoD sweep (nightly / manual)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: true
+
+      - name: Install Fyne build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            gcc libgl1-mesa-dev xorg-dev libxkbcommon-dev
+
+      - name: Wire-compat scenarios (real two-engine transfers on loopback)
+        run: go test -race -count=1 ./internal/wirecompat/...
+
+      - name: Whole test environment (builds, DoD slices, web client, e2e)
+        run: bash scripts/run-all-tests.sh -j 2
+
+  # The CLI and GUI binaries ship for these systems, so run the tests there too.
+  # Same exclusion as the main job. The GUI needs CGo, which both runners have.
+  other-os:
+    name: go test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Intel macOS: the arm64 pool (macos-latest) left the job without a runner.
+        os: [windows-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: true
+
+      - name: Build and start the CLI
+        run: |
+          CGO_ENABLED=0 go build -o swartznet-test.exe ./cmd/swartznet
+          ./swartznet-test.exe version
+          ./swartznet-test.exe --help > /dev/null
+
+      - name: Build the GUI
+        run: CGO_ENABLED=1 go build -o swartznet-gui-test.exe ./cmd/swartznet-gui
+
+      - name: go test
+        run: |
+          pkgs=$(go list ./... | grep -Ev '/internal/wirecompat/scenarios(/|$)')
+          go test -count=1 -timeout 15m $pkgs

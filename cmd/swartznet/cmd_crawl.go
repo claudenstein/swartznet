@@ -40,6 +40,7 @@ var defaultCrawlSeeds = []string{
 func cmdCrawl(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("crawl", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	setHelp(fs, "crawl [flags]", "Bounded BEP-51 crawl of the mainline DHT (ops tooling; no daemon; fetches and\nindexes nothing). Exits 1 if no DHT node was reached.", `swartznet crawl --max-infohashes 200 --duration-ms 15000 --json`)
 	var (
 		seedList   stringSliceFlag
 		workers    int

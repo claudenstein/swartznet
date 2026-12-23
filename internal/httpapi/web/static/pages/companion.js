@@ -3,7 +3,7 @@
 // off (the whole tab shows disabled); a 429 on refresh is the normal throttle,
 // shown as informational, not an error.
 import * as api from '../api.js';
-import { el, clear, shortHex, timeAgo, unixAgo, isHex64, section, badge, toast } from '../util.js';
+import { el, clear, shortHex, timeAgo, unixAgo, isHex64, section, badge, toast, emptyState } from '../util.js';
 
 const POLL_MS = 3000;
 
@@ -11,8 +11,8 @@ export function render(container) {
   const view = el('div', { class: 'companion' }, ['Loading…']);
   let timer = null, busy = false, disabled = false, stopped = false;
 
-  const pubkeyInput = el('input', { type: 'text', placeholder: 'publisher pubkey (64 hex)', class: 'grow mono' });
-  const labelInput = el('input', { type: 'text', placeholder: 'label (optional)', class: 'label-in' });
+  const pubkeyInput = el('input', { type: 'text', 'aria-label': 'publisher pubkey', placeholder: 'publisher pubkey (64 hex)', class: 'grow mono' });
+  const labelInput = el('input', { type: 'text', 'aria-label': 'label', placeholder: 'label (optional)', class: 'label-in' });
 
   async function onFollow() {
     const pk = pubkeyInput.value.trim();
@@ -81,7 +81,7 @@ export function render(container) {
     });
     return section('Followed publishers', el('div', {}, [
       add,
-      rows.length ? el('div', { class: 'follow-list' }, rows) : el('p', { class: 'empty' }, ['Not following anyone. Add a 64-hex pubkey above.']),
+      rows.length ? el('div', { class: 'follow-list' }, rows) : emptyState('Not following anyone', 'Paste a publisher\'s 64-hex pubkey above and press Follow to mirror their companion index.'),
     ]));
   }
 
@@ -93,7 +93,7 @@ export function render(container) {
       disabled = false;
       clear(view).append(publisherCard(r.publisher || {}), followCard(r.subscriber || []));
     } catch (e) {
-      if (e.status === 503) { disabled = true; clear(view).append(el('p', { class: 'muted big' }, ['Companion subsystem is disabled on this node.'])); }
+      if (e.status === 503) { disabled = true; clear(view).append(emptyState('Companion is off', 'The companion subsystem is disabled on this node.')); }
       else { clear(view).append(el('p', { class: 'error' }, ['Failed: ' + e.message])); }
     } finally { busy = false; }
   }

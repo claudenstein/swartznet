@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -25,6 +28,7 @@ import (
 func cmdSearch(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("search", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	setHelp(fs, "search [flags] <query...>", "Full-text search the local index (Layer L). Works with or without a running\ndaemon. --signed-by, --swarm and --dht route through the daemon; --swarm and\n--dht add their own results in separate blocks and never merge with Layer L.", `swartznet search --limit 5 --json ubuntu iso`)
 	indexDir := fs.String("index-dir", "", "path to the Bleve index (default: ~/.local/share/swartznet/index)")
 	limit := fs.Int("limit", 20, "max results")
 	asJSON := fs.Bool("json", false, "emit JSON instead of text")
@@ -34,14 +38,15 @@ func cmdSearch(args []string, stdout, stderr io.Writer) int {
 	dht := fs.Bool("dht", false, "also query the DHT keyword index (Layer D)")
 	swarmTimeout := fs.Int("swarm-timeout-ms", 2000, "Layer-S timeout")
 	dhtTimeout := fs.Int("dht-timeout-ms", 5000, "Layer-D timeout")
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseFlagsAllowingLeadingPositionals(fs, args)
+	if err != nil {
 		return parseErrExit(err)
 	}
-	if fs.NArg() == 0 {
+	if len(pos) == 0 {
 		fmt.Fprintln(stderr, "usage: swartznet search [--limit N] [--json] [--swarm] [--dht] <query...>")
 		return exitUsage
 	}
-	query := strings.Join(fs.Args(), " ")
+	query := strings.Join(pos, " ")
 
 	// --signed-by/--swarm/--dht require the shared JSON shape, so they route
 	// through the daemon API.
@@ -56,14 +61,42 @@ func searchDirect(apiAddr, indexDir, query string, limit, swarmTimeout, dhtTimeo
 	if indexDir != "" {
 		cfg.IndexDir = indexDir
 	}
+	// A read-only query must NOT create the index as a side effect: on a fresh
+	// machine `swartznet search <query>` would otherwise open (and build) an
+	// empty Bleve index at the default path before reporting "no results" —
+	// surprising, and it leaves a directory behind for a command that changed
+	// nothing. If the index dir does not exist yet, there is nothing to search,
+	// so report the empty result directly without touching the disk.
+	if !indexDirExists(cfg.IndexDir) {
+		return reportNoLocalIndex(query, asJSON, stdout, stderr)
+	}
 	// Bleve's on-disk index is single-writer: a running daemon holds the lock
 	// and a direct open would block forever. Bound the open; if it times out a
 	// daemon is holding the index, so fall back to a LOCAL-only search routed
 	// through that daemon — this way `search <query>` works whether or not a
 	// daemon is running, instead of failing in the common (daemon-up) case.
-	idx, err := openIndexWithTimeout(cfg.IndexDir, 3*time.Second)
+	//
+	// The daemon-up case is the COMMON one, and probing the lock first made
+	// every such search pay the full open timeout (3s) before falling back.
+	// Probe the daemon FIRST with a short health check: when it answers, route
+	// straight to it (no lock probe, no 3s wait). When it does NOT answer, no
+	// daemon holds the index, so open it directly (fast path, no timeout). Only
+	// a daemon that is up-but-unreachable via the API falls through to the
+	// bounded lock probe, preserving the original safety net.
+	//
+	// An explicit --index-dir names THAT index, so it never takes this path.
+	if indexDir == "" && daemonHealthy(apiAddr) {
+		return searchViaAPI(apiAddr, query, limit, "", false, false, swarmTimeout, dhtTimeout, asJSON, stdout, stderr)
+	}
+	idx, err := openIndexWithTimeout(cfg.IndexDir, indexOpenTimeout)
 	if err != nil {
 		if err == errIndexOpenTimeout {
+			// An explicit --index-dir names THAT index; the daemon would
+			// answer from its own, so fail instead of silently switching.
+			if indexDir != "" {
+				fmt.Fprintf(stderr, "swartznet: index %s is locked (a running daemon is probably using it); stop it or search without --index-dir\n", indexDir)
+				return exitRuntime
+			}
 			return searchViaAPI(apiAddr, query, limit, "", false, false, swarmTimeout, dhtTimeout, asJSON, stdout, stderr)
 		}
 		return reportRunErr(err, stderr)
@@ -111,6 +144,9 @@ func toAPILocalBlock(r indexer.SearchResponse) httpapi.LocalBlock {
 	return httpapi.LocalBlock{Total: r.Total, Hits: hits}
 }
 
+// indexOpenTimeout bounds a direct index open (a var so tests need not wait).
+var indexOpenTimeout = 3 * time.Second
+
 var errIndexOpenTimeout = fmt.Errorf("index open timed out")
 
 // openIndexWithTimeout opens the Bleve index, giving up after d (the index
@@ -137,6 +173,64 @@ func openIndexWithTimeout(dir string, d time.Duration) (*indexer.Index, error) {
 		}()
 		return nil, errIndexOpenTimeout
 	}
+}
+
+// daemonHealthy reports whether a daemon is answering the HTTP API at apiAddr,
+// using a short-timeout GET /healthz. It is the cheap pre-probe that lets
+// searchDirect route straight to a running daemon instead of first paying the
+// 3s index-lock timeout: a healthy daemon means the index is locked by it, so
+// the direct open would only ever time out. Any error (unreachable, non-200,
+// timeout) reports false — the caller then falls back to opening the index
+// directly, which is correct when no daemon is running.
+func daemonHealthy(apiAddr string) bool {
+	if apiAddr == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+apiAddr+"/healthz", nil)
+	if err != nil {
+		return false
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	// Drain a bounded body so the connection can be reused, but never block.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+	return resp.StatusCode == http.StatusOK
+}
+
+// reportNoLocalIndex emits the empty-result shape for a query run when the
+// local index does not exist yet (a fresh machine). It deliberately does NOT
+// create the index — a read-only `search` must not leave a directory behind.
+// The output matches the existing "no results" text / JSON-envelope shapes so
+// scripts and the web UI see one stable schema.
+func reportNoLocalIndex(query string, asJSON bool, stdout, stderr io.Writer) int {
+	if asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(httpapi.SearchResponse{
+			Local: httpapi.LocalBlock{Total: 0, Hits: []httpapi.LocalHit{}},
+		})
+		return exitOK
+	}
+	fmt.Fprintf(stdout, "Query: %s\n", query)
+	fmt.Fprintln(stdout, "Total: 0 hits  (no local index yet)")
+	fmt.Fprintln(stdout, "(no results — try `swartznet add <magnet>` to build up the local index)")
+	return exitOK
+}
+
+// indexDirExists reports whether dir already holds a Bleve index (the sentinel
+// marker). Mirrors indexer.indexDirExists so the CLI decides "nothing to search"
+// without opening (and thereby creating) the index.
+func indexDirExists(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(dir, "index_meta.json"))
+	return err == nil
 }
 
 func emitSearchText(w io.Writer, query string, resp *indexer.SearchResponse) {
@@ -179,11 +273,13 @@ func firstFragment(frags map[string][]string) string {
 	return ""
 }
 
-// stripMarks removes the <mark> wrappers for plain-text rendering (Bleve
-// pre-escapes the text, so the result is safe to print).
+// stripMarks removes the <mark> wrappers for plain-text rendering. Bleve's
+// HTML highlighter has already HTML-escaped the rest of the fragment, so it is
+// unescaped here: a terminal shows "don't", not "don&#39;t".
 func stripMarks(s string) string {
 	s = strings.ReplaceAll(s, "<mark>", "")
-	return strings.ReplaceAll(s, "</mark>", "")
+	s = strings.ReplaceAll(s, "</mark>", "")
+	return html.UnescapeString(s)
 }
 
 func searchViaAPI(apiAddr, query string, limit int, signedBy string, swarm, dht bool, swarmTimeout, dhtTimeout int, asJSON bool, stdout, stderr io.Writer) int {

@@ -71,7 +71,7 @@ func (e *Engine) TorrentFiles(ihHex string) ([]FileSnapshot, error) {
 			Length:         f.Length(),
 			BytesCompleted: f.BytesCompleted(),
 			Progress:       progress,
-			Priority:       priorityLabel(f.Priority()),
+			Priority:       priorityLabel(h.displayPriority(i, f)),
 		})
 	}
 	return out, nil
@@ -96,8 +96,24 @@ func (e *Engine) SetFilePriority(ihHex string, index int, priority string) error
 	if err != nil {
 		return err
 	}
-	files[index].SetPriority(p)
+	// Record the selection on the handle; reconcile applies it only while the
+	// torrent is ungated (a paused or queued torrent keeps it for later —
+	// touching anacrolix priorities then panics with the client lock held).
+	h.setDesiredPriority(index, p)
+	h.reconcile()
+	e.persistState(h)
 	e.log.Info("engine.file_priority_set", "info_hash", h.InfoHashHex(), "file_index", index, "priority", priority)
 	go e.promoteQueued()
 	return nil
+}
+
+// displayPriority is the priority the user chose for file i. While a torrent
+// is paused or queued anacrolix holds every file at None as the gate, so the
+// live value would misreport the selection. Companion torrents are not
+// user-selectable and keep the live value.
+func (h *Handle) displayPriority(i int, f *torrent.File) torrent.PiecePriority {
+	if h.companion {
+		return f.Priority()
+	}
+	return h.desiredPriority(i)
 }

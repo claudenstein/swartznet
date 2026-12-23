@@ -1,6 +1,8 @@
 package swarmsearch
 
 import (
+	"bytes"
+	"crypto/ed25519"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -32,10 +34,27 @@ type PeerState struct {
 	Version         int
 	PublisherPubkey [32]byte
 	hasPubkey       bool
+
+	// announced is set once a peer_announce was processed for this connection.
+	// Frames are dispatched on one goroutine each, so a feature frame (sn_peers,
+	// sync) can be processed BEFORE the announce that enables it; such a frame
+	// from a not-yet-announced peer is dropped uncharged, not treated as abuse.
+	announced bool
+	// gossipBroadcast: this connection already triggered the "newly gossip
+	// capable" re-broadcast; later bit flips must not repeat it (amplification).
+	gossipBroadcast bool
+	// Inbound limiters for frames our own code sends rarely (see the consts in
+	// ratelimit.go). Guarded by Protocol.mu.
+	annBucket   tokenBucket
+	peersBucket tokenBucket
+	// Outbound pacing of our own sn_peers to this peer (see sendGossip).
+	gossipOut      tokenBucket
+	gossipDeferred bool
 }
 
 type announceReq struct {
-	token PeerToken
+	token  PeerToken
+	gossip bool // true → send an sn_peers PEX frame instead of a peer_announce
 }
 
 // Protocol is the sn_search peer-wire engine. It is owned by the engine, which
@@ -44,17 +63,22 @@ type announceReq struct {
 type Protocol struct {
 	log *slog.Logger
 
-	mu        sync.Mutex
-	peers     map[string]*PeerState
-	searcher  LocalSearcher
-	transport Transport
-	capsFn    func() Capabilities
-	pubkey    [32]byte
-	hasPub    bool
-	epoch     uint64 // bumped per (addr) mint so a stale token cannot resolve
+	mu       sync.Mutex
+	peers    map[string]*PeerState
+	searcher LocalSearcher
+	// membership backs ShareLocal level 1; nil makes that level reject.
+	membership SwarmMembership
+	transport  Transport
+	capsFn     func() Capabilities
+	pubkey     [32]byte
+	hasPub     bool
+	epoch      uint64 // bumped per (addr) mint so a stale token cannot resolve
 
 	idxSink IndexerSink
 	endSink EndorsementSink
+	// endSource backs the endorsement list of our own peer_announce.
+	endSource EndorsementSource
+	peerSink  PeerSink
 
 	// Sync (Slice 8): record substrate + reconciliation session registry.
 	recordSource RecordSource
@@ -62,9 +86,19 @@ type Protocol struct {
 	pubObserver  PublisherObserver
 	syncMu       sync.Mutex
 	syncSessions map[string]map[uint32]*SyncSession // (peerAddr, txid)
+	syncBytes    *byteBudget                        // sync_records volume per host per hour
 
 	limiter *rateLimiter
-	ban     *banman
+	// beginLimiter throttles sync_begin per remote IP (not ip:port), so one host
+	// cannot multiply its allowance by opening many connections.
+	beginLimiter *rateLimiter
+	ban          *banman
+	now          func() time.Time // injectable clock for the per-peer buckets
+
+	// seenDial dedups addresses learned via sn_peers before they reach the
+	// PeerSink (bounded, TTL'd); guarded by p.mu.
+	seenDial  map[string]time.Time
+	seenOrder []string
 
 	// pending outbound queries, keyed by txid, guarded by a SEPARATE mutex so
 	// a query awaiting results never blocks peer-state updates.
@@ -87,10 +121,14 @@ func New(log *slog.Logger) *Protocol {
 		peers:        make(map[string]*PeerState),
 		pending:      make(map[uint32]*pendingQuery),
 		limiter:      newRateLimiter(DefaultRateLimit()),
+		beginLimiter: newRateLimiter(syncBeginPerIPLimit),
 		ban:          newBanman(),
+		now:          time.Now,
+		seenDial:     make(map[string]time.Time),
 		announceCh:   make(chan announceReq, announceQueueDepth),
 		done:         make(chan struct{}),
 		syncSessions: make(map[string]map[uint32]*SyncSession),
+		syncBytes:    newByteBudget(DefaultSyncBytesPerHour),
 	}
 	go p.announceWorker()
 	return p
@@ -107,6 +145,14 @@ func (p *Protocol) Close() {
 func (p *Protocol) SetSearcher(s LocalSearcher) {
 	p.mu.Lock()
 	p.searcher = s
+	p.mu.Unlock()
+}
+
+// SetSwarmMembership installs the source of "which torrents do we share with
+// this peer", needed to answer at ShareLocal level 1.
+func (p *Protocol) SetSwarmMembership(fn SwarmMembership) {
+	p.mu.Lock()
+	p.membership = fn
 	p.mu.Unlock()
 }
 
@@ -133,10 +179,13 @@ func (p *Protocol) SetPublisherPubkey(pk [32]byte, has bool) {
 	p.mu.Unlock()
 }
 
-// SetIndexerSink / SetEndorsementSink install the gossip sinks (no-op stubs in
-// Slice 7).
+// SetIndexerSink / SetEndorsementSink install the gossip sinks. The engine wires
+// the first to the Layer-D lookup, the daemon the second to publisher admission.
 func (p *Protocol) SetIndexerSink(s IndexerSink)         { p.mu.Lock(); p.idxSink = s; p.mu.Unlock() }
 func (p *Protocol) SetEndorsementSink(s EndorsementSink) { p.mu.Lock(); p.endSink = s; p.mu.Unlock() }
+
+// SetPeerSink installs the sink for sn_peers-learned addresses (nil-tolerant).
+func (p *Protocol) SetPeerSink(s PeerSink) { p.mu.Lock(); p.peerSink = s; p.mu.Unlock() }
 
 // SetRateLimit swaps the inbound-query rate limit.
 func (p *Protocol) SetRateLimit(rl RateLimit) { p.limiter.setConfig(rl) }
@@ -245,7 +294,11 @@ func (p *Protocol) announceWorker() {
 		case <-p.done:
 			return
 		case req := <-p.announceCh:
-			p.sendAnnounce(req.token)
+			if req.gossip {
+				p.sendGossip(req.token)
+			} else {
+				p.sendAnnounce(req.token)
+			}
 		}
 	}
 }
@@ -254,6 +307,7 @@ func (p *Protocol) sendAnnounce(tok PeerToken) {
 	p.mu.Lock()
 	t := p.transport
 	pk, hasPub := p.pubkey, p.hasPub
+	source := p.endSource
 	p.mu.Unlock()
 	if t == nil || !tok.valid() {
 		return
@@ -262,6 +316,9 @@ func (p *Protocol) sendAnnounce(tok PeerToken) {
 	if hasPub {
 		pa.Pk = pk[:]
 	}
+	if source != nil {
+		p.attachEndorsements(&pa, source)
+	}
 	frame, err := ltepwire.EncodePeerAnnounce(pa)
 	if err != nil {
 		p.log.Debug("swarmsearch.announce_encode_err", "err", err)
@@ -269,5 +326,28 @@ func (p *Protocol) sendAnnounce(tok PeerToken) {
 	}
 	if err := t.SendExtension(tok, frame); err != nil {
 		p.log.Debug("swarmsearch.announce_send_err", "addr", tok.Addr(), "err", err)
+	}
+}
+
+// attachEndorsements adds our signed endorsement list to an announce. A node that
+// does not publish announces no key; endorsing is an explicit opt-in to signing as
+// oneself, so the list then brings the key along. A key other than the announced one
+// could not be checked by the receiver, so nothing is attached. An empty list is
+// sent too: it withdraws what an earlier one said.
+func (p *Protocol) attachEndorsements(pa *ltepwire.PeerAnnounce, source EndorsementSource) {
+	priv, keys := source()
+	if len(priv) != ed25519.PrivateKeySize ||
+		(len(pa.Pk) > 0 && !bytes.Equal(priv.Public().(ed25519.PublicKey), pa.Pk)) {
+		return
+	}
+	if len(keys) > ltepwire.MaxEndorsedPerAnnounce {
+		keys = keys[:ltepwire.MaxEndorsedPerAnnounce]
+	}
+	signed := *pa
+	for _, k := range keys {
+		signed.Endorsed = append(signed.Endorsed, append([]byte(nil), k[:]...))
+	}
+	if err := ltepwire.SignEndorsements(&signed, priv, p.now().Unix()); err == nil {
+		*pa = signed
 	}
 }

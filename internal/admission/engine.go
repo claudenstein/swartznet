@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"time"
 )
 
 // AdmissionEngine is the deny-by-default publisher-admission gate. It
@@ -15,8 +16,13 @@ type AdmissionEngine struct {
 	policy Policy
 	rep    ReputationView // may be nil: no earned signal, gate stays closed
 	log    *slog.Logger
+	now    func() time.Time
 	state  *State
 }
+
+// MaxEndorsementAge is how long a stored endorsement counts. A live endorser renews
+// it on every connection.
+const MaxEndorsementAge = 30 * 24 * time.Hour
 
 // NewEngine constructs an admission engine. anchorHexes are the
 // configured trust anchors (64-char hex ed25519 pubkeys); each is
@@ -54,6 +60,7 @@ func NewEngine(policy Policy, rep ReputationView, anchorHexes []string, log *slo
 		policy: policy,
 		rep:    rep,
 		log:    log,
+		now:    time.Now,
 		state:  newState(anchorKeys),
 	}, nil
 }
@@ -82,28 +89,83 @@ func (e *AdmissionEngine) CandidateFromCrawl(cand [32]byte, sigValid bool) bool 
 		s.mu.Unlock()
 		return true
 	}
-	s.observed[cand] = struct{}{}
+	// Bounded: publisher keys are free, and an unrecorded candidate only misses
+	// from the pending count.
+	if len(s.observed) < MaxObserved {
+		s.observed[cand] = struct{}{}
+	}
 	s.mu.Unlock()
 	return e.admit(Candidate{Pub: cand, Label: "crawled", Source: SourceBEP51})
 }
 
-// IngestEndorsement processes one endorsement (channel C): endorser
-// vouches for cand. An already-admitted candidate stays admitted and
-// records the endorser for stats. Otherwise the endorser is recorded
-// and the deny-by-default endorsement rule re-evaluated — admission
-// fires only with EndorsementThreshold distinct STRONG endorsers or the
-// candidate's own earned signal. Slice 12's gossip path calls this.
-func (e *AdmissionEngine) IngestEndorsement(endorser, cand [32]byte) bool {
+// IngestEndorsements processes one signed endorsement statement (channel C):
+// endorser vouches for exactly cands, as of time at. The caller has verified the
+// signature. The statement replaces the endorser's previous one, so dropping a key
+// withdraws the vote; one that is not newer is a replay and changes nothing. It
+// returns the listed keys that this statement got admitted, which takes EndorsementThreshold
+// distinct STRONG endorsers or the key's own earned signal.
+func (e *AdmissionEngine) IngestEndorsements(endorser [32]byte, at int64, cands [][32]byte) [][32]byte {
+	if len(cands) > MaxEndorsedPerEndorser {
+		cands = cands[:MaxEndorsedPerEndorser]
+	}
 	s := e.state
 	s.mu.Lock()
-	if _, ok := s.admitted[cand]; ok {
-		e.recordEndorserLocked(cand, endorser)
-		s.mu.Unlock()
-		return true
-	}
-	e.recordEndorserLocked(cand, endorser)
+	stored := e.storeStatementLocked(endorser, at, cands)
 	s.mu.Unlock()
-	return e.admit(Candidate{Pub: cand, Label: "endorsed", Source: SourceEndorsement})
+	if !stored {
+		return nil
+	}
+	var admitted [][32]byte
+	for _, c := range cands {
+		if s.IsAdmitted(c) {
+			continue // not news: the caller must not relabel or re-add it
+		}
+		if e.admit(Candidate{Pub: c, Label: "endorsed", Source: SourceEndorsement}) {
+			admitted = append(admitted, c)
+		}
+	}
+	return admitted
+}
+
+// storeStatementLocked replaces endorser's statement, false when it is not newer
+// or there is no room. Free throwaway keys can fill the table, so when it is full a
+// strong endorser takes the place of a weak one and a weak newcomer is refused.
+// Caller holds e.state.mu.
+func (e *AdmissionEngine) storeStatementLocked(endorser [32]byte, at int64, cands [][32]byte) bool {
+	s := e.state
+	old, known := s.statements[endorser]
+	if known && at <= old.at {
+		return false
+	}
+	if !known && len(cands) == 0 {
+		return false
+	}
+	if !known && len(s.statements) >= MaxEndorsers {
+		if !earned(endorser, e.rep) {
+			return false
+		}
+		victim, found := [32]byte{}, false
+		for k := range s.statements {
+			if !earned(k, e.rep) {
+				victim, found = k, true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+		s.dropStatementLocked(victim)
+	}
+	s.dropStatementLocked(endorser)
+	// An emptied statement is kept: its date is what stops a replay of the old one.
+	s.statements[endorser] = statement{at: at, cands: append([][32]byte(nil), cands...)}
+	for _, c := range cands {
+		if s.endorsements[c] == nil {
+			s.endorsements[c] = make(map[[32]byte]struct{})
+		}
+		s.endorsements[c][endorser] = struct{}{}
+	}
+	return true
 }
 
 // admit runs the composed policy gate then the capacity gate for one
@@ -141,6 +203,7 @@ func (e *AdmissionEngine) admit(c Candidate) bool {
 	}
 
 	s.admitted[c.Pub] = struct{}{}
+	delete(s.observed, c.Pub)
 	if c.Source == SourceAnchor {
 		s.anchorsAdmitted[c.Pub] = struct{}{}
 	}
@@ -155,17 +218,6 @@ func (e *AdmissionEngine) admit(c Candidate) bool {
 	return true
 }
 
-// recordEndorserLocked adds endorser to cand's endorser set. Caller
-// must hold e.state.mu.
-func (e *AdmissionEngine) recordEndorserLocked(cand, endorser [32]byte) {
-	set, ok := e.state.endorsements[cand]
-	if !ok {
-		set = make(map[[32]byte]struct{})
-		e.state.endorsements[cand] = set
-	}
-	set[endorser] = struct{}{}
-}
-
 // strongEndorsersLocked counts cand's distinct STRONG endorsers: those
 // with earned signal (Score strictly above the unknown prior, or
 // seeded). Zero when no reputation view is attached — the fail-closed
@@ -177,8 +229,9 @@ func (e *AdmissionEngine) strongEndorsersLocked(cand [32]byte) int {
 		return 0
 	}
 	n := 0
+	oldest := e.now().Add(-MaxEndorsementAge).Unix()
 	for ep := range endorsers {
-		if e.rep.Score(ep) > UnknownPrior || e.rep.IsSeeded(ep) {
+		if e.state.statements[ep].at >= oldest && earned(ep, e.rep) {
 			n++
 		}
 	}

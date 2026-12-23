@@ -17,7 +17,7 @@ fail() { FAIL=$((FAIL+1)); echo "FAIL - $1"; }
 
 DAEMON_PID=""
 cleanup() { [ -n "$DAEMON_PID" ] && kill "$DAEMON_PID" 2>/dev/null; wait "$DAEMON_PID" 2>/dev/null; rm -rf "$TMP"; }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT; trap 'exit 130' INT TERM
 
 [ -x "$BIN" ] || { echo "missing $BIN — run: go build -o dist/swartznet ./cmd/swartznet"; exit 1; }
 

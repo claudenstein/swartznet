@@ -9,6 +9,7 @@
 package swarmsearch
 
 import (
+	"sort"
 	"sync"
 	"time"
 )
@@ -33,6 +34,19 @@ const (
 	BanDuration  = 24 * time.Hour
 )
 
+// Ban-table bounds. Entries are keyed by the peer's ip:port, and an inbound
+// peer uses a fresh ephemeral port per connection, so without a sweep and a cap
+// every misbehaving connection leaves a permanent entry.
+//
+// The key stays ip:port deliberately: keying by IP would let one abusive peer
+// get every host behind its NAT/CGNAT banned (honest SwartzNet peers included),
+// and every node of a multi-node test shares 127.0.0.1. The table is bounded
+// instead.
+const (
+	maxBanEntries    = 8192
+	banSweepInterval = time.Minute
+)
+
 type banEntry struct {
 	score       int
 	bannedUntil time.Time
@@ -43,6 +57,8 @@ type banman struct {
 	mu  sync.Mutex
 	now func() time.Time // injectable for tests
 	m   map[string]*banEntry
+
+	lastSweep time.Time
 }
 
 func newBanman() *banman {
@@ -57,6 +73,9 @@ func (b *banman) Add(addr string, pts int) bool {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if now := b.now(); len(b.m) >= maxBanEntries || now.Sub(b.lastSweep) >= banSweepInterval {
+		b.sweepLocked(now)
+	}
 	e := b.m[addr]
 	if e == nil {
 		e = &banEntry{}
@@ -82,10 +101,45 @@ func (b *banman) IsBanned(addr string) bool {
 	if b.now().Before(e.bannedUntil) {
 		return true
 	}
-	// Ban expired — reset.
-	e.score = 0
-	e.bannedUntil = time.Time{}
+	// Ban expired — the clean slate is simply no entry (it was never freed before).
+	delete(b.m, addr)
 	return false
+}
+
+// sweepLocked drops expired bans and, if the table is still at its cap, the
+// entries that are closest to being forgotten: unbanned ones first (lowest
+// score), then the soonest-expiring bans. Caller holds b.mu.
+func (b *banman) sweepLocked(now time.Time) {
+	b.lastSweep = now
+	for a, e := range b.m {
+		if !e.bannedUntil.IsZero() && !now.Before(e.bannedUntil) {
+			delete(b.m, a)
+		}
+	}
+	if len(b.m) < maxBanEntries {
+		return
+	}
+	type kv struct {
+		a string
+		e *banEntry
+	}
+	all := make([]kv, 0, len(b.m))
+	for a, e := range b.m {
+		all = append(all, kv{a, e})
+	}
+	sort.Slice(all, func(i, j int) bool {
+		bi, bj := !all[i].e.bannedUntil.IsZero(), !all[j].e.bannedUntil.IsZero()
+		if bi != bj {
+			return !bi // unbanned first
+		}
+		if !bi {
+			return all[i].e.score < all[j].e.score
+		}
+		return all[i].e.bannedUntil.Before(all[j].e.bannedUntil)
+	})
+	for _, x := range all[:len(all)/4] { // free a quarter so the sort is amortized
+		delete(b.m, x.a)
+	}
 }
 
 // Score returns addr's current accumulated misbehavior score (test/observability).

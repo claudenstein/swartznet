@@ -95,3 +95,84 @@ func TestSwarmQueryOverRealWire(t *testing.T) {
 		t.Errorf("hit infohash = %x, want %s", result.Hits[0].IH, ih.HexString())
 	}
 }
+
+// TestSwarmQueryInCommonOnly: at ShareLocal level 1 the engine answers a real
+// peer for the torrent they share a connection on, and nothing about another
+// indexed torrent that matches the same query — even though it would be served
+// at level 2.
+func TestSwarmQueryInCommonOnly(t *testing.T) {
+	if testing.Short() {
+		t.Skip("raw-socket wire query; run without -short")
+	}
+	c := wirecompat.NewCluster(t, 1)
+	eng := c.Nodes[0].Eng
+	idx, err := indexer.Open(filepath.Join(t.TempDir(), "index"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = idx.Close() })
+	eng.SetIndex(idx)
+
+	add := func(name string) [20]byte {
+		dir := filepath.Join(c.Nodes[0].DataDir, name)
+		mi, _ := wirecompat.BuildFixtureBytes(t, dir, name+".txt", []byte("commonmarker text of "+name+"\n"))
+		if _, err := eng.AddTorrentMetaInfoSeedFrom(mi, filepath.Join(dir, name+".txt")); err != nil {
+			t.Fatal(err)
+		}
+		return mi.HashInfoBytes()
+	}
+	shared, other := add("shared"), add("other")
+	waitFor(t, 15*time.Second, "both torrents indexed", func() bool {
+		seen := map[string]bool{}
+		resp, err := idx.Search(indexer.SearchRequest{Query: "commonmarker", Limit: 10})
+		if err != nil {
+			return false
+		}
+		for _, h := range resp.Hits {
+			seen[h.InfoHash] = true
+		}
+		return len(seen) == 2
+	})
+
+	mp, err := wirecompat.DialMiniPeer(fmt.Sprintf("127.0.0.1:%d", eng.LocalPort()), shared)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer mp.Close()
+	ask := func(txid uint32) map[[20]byte]bool {
+		q, _ := ltepwire.EncodeQuery(ltepwire.Query{TxID: txid, Q: "commonmarker"})
+		if err := mp.SendExtended(mp.RemoteSnSearchID(), q); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			payload, err := mp.RecvSnSearchPayload(time.Until(deadline))
+			if err != nil {
+				break
+			}
+			if mt, _ := ltepwire.PeekMsgType(payload); mt != ltepwire.MsgTypeResult {
+				continue
+			}
+			r, err := ltepwire.DecodeResult(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[[20]byte]bool{}
+			for _, h := range r.Hits {
+				got[[20]byte(h.IH)] = true
+			}
+			return got
+		}
+		t.Fatalf("query %d: no result frame", txid)
+		return nil
+	}
+
+	eng.SetSharing(ltepwire.Sharing{ShareLocal: 2, FileHits: true, ContentHits: true})
+	if got := ask(1); !got[shared] || !got[other] {
+		t.Fatalf("control: level 2 returned %v, want both torrents", got)
+	}
+	eng.SetSharing(ltepwire.Sharing{ShareLocal: 1, FileHits: true, ContentHits: true})
+	if got := ask(2); len(got) != 1 || !got[shared] {
+		t.Fatalf("level 1 returned %v, want only the shared torrent %v", got, shared)
+	}
+}

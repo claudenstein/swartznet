@@ -16,7 +16,7 @@ ok()   { PASS=$((PASS+1)); echo "ok   - $1"; }
 fail() { FAIL=$((FAIL+1)); echo "FAIL - $1 ${2:+:: $2}"; }
 DP=""
 cleanup() { [ -n "$DP" ] && kill "$DP" 2>/dev/null; wait "$DP" 2>/dev/null; rm -rf "$TMP"; }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT; trap 'exit 130' INT TERM
 [ -x "$BIN" ] || { echo "missing $BIN"; exit 1; }
 export XDG_DATA_HOME="$TMP/xdg"
 
@@ -64,12 +64,15 @@ want "path traversal on /static"      "$(code "$B/static/../server.go")"        
 want "deep bad static path"           "$(code "$B/static/pages/../../etc/passwd")" "400 404"
 
 # --- concurrency: a burst of parallel requests must not race/crash ---
+# Wait for the curls ONLY: a bare `wait` also waits for the daemon ($DP, also a
+# background job of this shell) and never returns.
+BURST=""
 for i in $(seq 1 40); do
-  curl -s "$B/status" >/dev/null 2>&1 &
-  curl -s -X POST -H 'Content-Type: application/json' -d '{"q":"race"}' "$B/search" >/dev/null 2>&1 &
-  curl -s -X PATCH -H 'Content-Type: application/json' -d "{\"upload_bps\":$i}" "$B/config/rate-limit" >/dev/null 2>&1 &
+  curl -s -m 20 "$B/status" >/dev/null 2>&1 & BURST="$BURST $!"
+  curl -s -m 20 -X POST -H 'Content-Type: application/json' -d '{"q":"race"}' "$B/search" >/dev/null 2>&1 & BURST="$BURST $!"
+  curl -s -m 20 -X PATCH -H 'Content-Type: application/json' -d "{\"upload_bps\":$i}" "$B/config/rate-limit" >/dev/null 2>&1 & BURST="$BURST $!"
 done
-wait
+wait $BURST
 ok "survived 120 concurrent status/search/patch requests"
 
 # --- the daemon must still be alive + healthy after all of that ---

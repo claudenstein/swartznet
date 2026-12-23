@@ -7,20 +7,20 @@
 # internal/wirecompat/scenarios stay local-only (excluded from the CI -race run,
 # exactly as .github/workflows/test.yml does). Cumulative with dod-slice0..12.
 set -u
-ROOT=/home/kartofel/Claude/swartznet
-GO=/usr/local/go/bin/go
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+. "$(dirname "${BASH_SOURCE[0]}")/go-env.sh"
 WORK=$(mktemp -d)
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "ok   - $1"; }
 fail() { FAIL=$((FAIL+1)); echo "FAIL - $1"; }
-trap 'rm -rf "$WORK"' EXIT INT TERM
+trap 'rm -rf "$WORK"' EXIT; trap 'exit 130' INT TERM
 cd "$ROOT"
-run_go() { if $GO test -race "$2" -run "$3" -count=1 >"$WORK/$1.log" 2>&1; then ok "$4"; else fail "$4 — $(tail -4 "$WORK/$1.log")"; fi; }
+. "$ROOT/scripts/dod-lib.sh"
 
 # ======================================================================
 # Part 1 — the CI merge gate is green (gofmt / vet / tidy)
 # ======================================================================
-GFMT=$($GO run cmd/gofmt 2>/dev/null; /usr/local/go/bin/gofmt -l -s cmd/ internal/ contracts/ 2>/dev/null)
+GFMT=$(gofmt -l -s cmd/ internal/ contracts/ 2>/dev/null)
 [ -z "$GFMT" ] && ok "gofmt -s clean across cmd/ internal/ contracts/" || fail "gofmt would reformat: $GFMT"
 $GO vet ./... >"$WORK/vet.log" 2>&1 && ok "go vet ./... clean (incl. GUI package)" || fail "go vet — $(tail -3 "$WORK/vet.log")"
 cp go.mod "$WORK/go.mod.bak"; cp go.sum "$WORK/go.sum.bak"
@@ -38,7 +38,7 @@ run_go golden ./contracts/... \
   'Golden|Frozen|KeyOrder|Vector|SaltGolden' \
   "every contracts/* codec matches its frozen golden byte-vectors (bencode/dhtschema/ltepwire/record/riblt/sign/snagg/token)"
 run_go tolerance ./contracts/ltepwire/ \
-  'TestAnnounced|Services|Unknown|Future' \
+  'TestAnnouncedGoldenVectors|TestUnknownBitsIgnored|TestBitConstantsFrozen' \
   "capability mask: unknown/future service bits tolerated (never rejected)"
 run_go rejectcode ./internal/swarmsearch/ \
   'Scope|Reject' \
@@ -53,6 +53,9 @@ run_go dhtsmoke ./cmd/dht-smoke/ \
 # ======================================================================
 # Part 3 — docs + licenses reconciled with the code (§6 doc-drift fixes)
 # ======================================================================
+# Every Test name pinned in dod-slice*.sh still exists (no vacuous DoD lines).
+bash scripts/check-dod-test-names.sh >"$WORK/names.log" 2>&1 \
+  && ok "every Test pinned in dod-slice*.sh exists" || fail "stale pinned test names — $(cat "$WORK/names.log")"
 # THIRD_PARTY_LICENSES lists ledongthuc/pdf as BSD-3-Clause (not MIT).
 awk '/ledongthuc\/pdf/{f=1} f&&/BSD-3-Clause/{print "found"; exit}' THIRD_PARTY_LICENSES | grep -q found \
   && ok "THIRD_PARTY_LICENSES: ledongthuc/pdf is BSD-3-Clause" || fail "pdf license not BSD-3-Clause"

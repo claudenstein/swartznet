@@ -57,12 +57,12 @@ func (e *Engine) mintAggregateRecords(h *Handle) {
 	e.recMu.Lock()
 	signer, pub, has := e.signer, e.signerPub, e.hasSigner
 	e.recMu.Unlock()
-	if !has || e.recCache == nil {
+	if !has || e.recCache == nil || h.isPrivate() { // BEP-27: never mint a private torrent
 		return
 	}
 	ih := h.T.InfoHash()
 	name := h.T.Name()
-	now := time.Now().Unix()
+	now := h.mintTime(time.Now().Unix())
 	minted := 0
 	for _, kw := range token.TokenizeAll(name) {
 		if len(kw) < 1 || len(kw) > record.MaxKeywordBytes {
@@ -94,12 +94,54 @@ func (e *Engine) runRecordPrune() {
 		case <-e.bgCtx.Done():
 			return
 		case <-ticker.C:
+			e.refreshOwnRecords()
 			if e.recCache != nil {
 				cutoff := time.Now().Add(-DefaultRecordCacheMaxAge).Unix()
 				if n := e.recCache.PruneOlderThan(cutoff); n > 0 {
 					e.log.Debug("engine.records_pruned", "removed", n)
 				}
 			}
+		}
+	}
+}
+
+// recordRefreshAfter is how old this node's own records may get before they are
+// re-minted with a fresh timestamp. Half the max age leaves a full half-window
+// for the new ones to propagate before the old ones are pruned.
+const recordRefreshAfter = DefaultRecordCacheMaxAge / 2
+
+// mintTime returns the timestamp for this torrent's records. It is stable
+// across calls and restarts (persisted via the session) so a restart does not
+// change every ElementID and make peers re-reconcile the whole record set; it
+// moves to now only when first minted or older than recordRefreshAfter.
+func (h *Handle) mintTime(now int64) int64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.mintedAt == 0 || now-h.mintedAt > int64(recordRefreshAfter/time.Second) {
+		h.mintedAt = now
+		if h.eng != nil {
+			go h.eng.persistState(h)
+		}
+	}
+	return h.mintedAt
+}
+
+// refreshOwnRecords re-mints the local node's records for every torrent whose
+// stamp has aged past recordRefreshAfter, so a long-running node keeps serving
+// its own records instead of letting the age prune drop them after 30 days.
+func (e *Engine) refreshOwnRecords() {
+	if e.recCache == nil {
+		return
+	}
+	for _, h := range e.Torrents() {
+		if h.companion || h.T.Info() == nil {
+			continue
+		}
+		h.mu.Lock()
+		stale := h.mintedAt != 0 && time.Now().Unix()-h.mintedAt > int64(recordRefreshAfter/time.Second)
+		h.mu.Unlock()
+		if stale {
+			e.mintAggregateRecords(h)
 		}
 	}
 }

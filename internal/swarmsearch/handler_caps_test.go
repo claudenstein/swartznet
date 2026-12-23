@@ -103,3 +103,87 @@ func TestQueryResponseFullShareKeepsEverything(t *testing.T) {
 		t.Errorf("full-share stripped the file path: %q", res.Hits[0].Matches[0].FP)
 	}
 }
+
+// TestQueryResponseNormalizesRank pins the N2 fix: the wire `rank` field is a
+// relative 0-1000 score, NOT a saturating `int(rawBleveScore*1000)`. A raw Bleve
+// relevance above 1.0 must no longer clamp every hit to 1000 — the best hit in
+// the set maps to 1000 and lower-scoring hits scale proportionally, restoring
+// the field's intended relative-ranking meaning.
+func TestQueryResponseNormalizesRank(t *testing.T) {
+	hits := []LocalHit{
+		{DocType: "torrent", InfoHash: "1111111111111111111111111111111111111111", Name: "best.iso", Score: 12.5},
+		{DocType: "torrent", InfoHash: "2222222222222222222222222222222222222222", Name: "worse.iso", Score: 2.5},
+	}
+	res := decodeReplyResult(t, ltepwire.Sharing{ShareLocal: 2}, hits, "")
+
+	rankBy := map[string]int{}
+	for _, h := range res.Hits {
+		rankBy[h.N] = h.Rank
+	}
+	if rankBy["best.iso"] != 1000 {
+		t.Errorf("best hit rank = %d, want 1000 (normalized to the max)", rankBy["best.iso"])
+	}
+	if rankBy["worse.iso"] != 200 {
+		t.Errorf("worse hit rank = %d, want 200 (2.5/12.5 * 1000)", rankBy["worse.iso"])
+	}
+	// The pre-fix behavior would have clamped BOTH to 1000 (12.5*1000 and
+	// 2.5*1000 both exceed the 1000 cap); assert that no longer happens.
+	if rankBy["worse.iso"] >= 1000 {
+		t.Error("lower-scoring hit saturated at 1000 — rank not normalized")
+	}
+}
+
+// TestNormalizeRankEdgeCases pins the normalizeRank helper's boundaries directly.
+func TestNormalizeRankEdgeCases(t *testing.T) {
+	cases := []struct {
+		score, max int
+		want       int
+	}{
+		{0, 0, 0},      // empty / all-zero → 0
+		{5, 0, 0},      // non-positive max → 0
+		{-1, 10, 0},    // negative score → 0
+		{10, 10, 1000}, // best hit → 1000
+	}
+	for _, tc := range cases {
+		if got := normalizeRank(float64(tc.score), float64(tc.max)); got != tc.want {
+			t.Errorf("normalizeRank(%d,%d) = %d, want %d", tc.score, tc.max, got, tc.want)
+		}
+	}
+}
+
+// TestHitQueryLimitClamping pins the handler's limit clamp (coverage gap #4):
+// a query with limit<=0 or limit>100 is silently reduced to the 50 default
+// before hitting the local searcher, while an in-range limit passes through
+// unchanged. This is the documented defensive behavior, now locked in.
+func TestHitQueryLimitClamping(t *testing.T) {
+	cases := []struct {
+		name   string
+		qLimit int
+		want   int
+	}{
+		{"zero clamps to default", 0, 50},
+		{"negative clamps to default", -5, 50},
+		{"over cap clamps to default", 101, 50},
+		{"in range passes through", 25, 25},
+		{"at cap passes through", 100, 100},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := &fakeSearcher{total: 1, hits: []LocalHit{
+				{DocType: "torrent", InfoHash: capsTestIH, Name: "ubuntu.iso", Score: 1},
+			}}
+			p := New(testLog())
+			t.Cleanup(func() { p.Close() })
+			p.SetCapabilitySource(func() Capabilities { return Capabilities{Sharing: ltepwire.Sharing{ShareLocal: 2}} })
+			p.SetSearcher(fs)
+			q, err := ltepwire.EncodeQuery(ltepwire.Query{TxID: 1, Q: "ubuntu", Limit: tc.qLimit})
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.handleQuery("peer", q, func([]byte) error { return nil })
+			if fs.lastLimit != tc.want {
+				t.Fatalf("searcher got limit %d, want %d", fs.lastLimit, tc.want)
+			}
+		})
+	}
+}

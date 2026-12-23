@@ -2,7 +2,8 @@
 # Slice 3 Definition-of-Done: create + infohash-preserving signing, driven
 # against the real dist/swartznet binary. Cumulative with dod-slice0/1/2.
 set -u
-BIN=/home/kartofel/Claude/swartznet/dist/swartznet
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BIN="$ROOT/dist/swartznet"
 WORK=$(mktemp -d)
 export XDG_DATA_HOME="$WORK/xdg"
 PASS=0; FAIL=0
@@ -13,7 +14,7 @@ cleanup() {
   for p in $PIDS; do kill -0 "$p" 2>/dev/null && kill "$p" 2>/dev/null; done
   rm -rf "$WORK"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT; trap 'exit 130' INT TERM
 
 # --- Fixture content --------------------------------------------------------
 mkdir -p "$WORK/content"
@@ -132,7 +133,7 @@ kill -INT $BPID; wait $BPID
 # --- create --sign --seed: creator badges itself AND actually serves --------
 # --no-dht keeps the run hermetic (no public bootstrap, no UPnP); the leech
 # finds the seeder via an x.pe hint on a fixed test port.
-SEED_BT=42172
+SEED_BT=20172
 timeout 90 "$BIN" create -o "$WORK/seeded.torrent" --sign --seed --no-dht \
   --data-dir "$WORK/seeder" "$WORK/content/book.txt" >"$WORK/c3.out" 2>"$WORK/c3.err" &
 CPID=$!; PIDS="$PIDS $CPID"

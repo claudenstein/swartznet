@@ -130,6 +130,20 @@ Users can opt a specific torrent out via `Engine.SetTorrentIndexing(hex, false)`
 
 The global `--no-index` CLI flag remains the stronger switch: it prevents Bleve from being opened at all, so no subsystem (including Layer D publishing) sees any torrent.
 
+### Private torrents (BEP-27)
+
+A torrent whose info dict has `private=1` stays on the node. It is indexed
+locally (flagged `private` in its torrent document, so the owner still finds it)
+but is never minted into Aggregate records, published to Layer D, exported in a
+companion index, answered over `sn_search`, or advertised on its own peer
+connections (`sn_search` is left out of the extended handshake, and its peers are
+never registered for `sn_peers` gossip). For a magnet add the flag is only known
+once the metadata arrives; the connections made before that are purged from the
+`sn_search` tracking at that point. Torrent documents written before the flag
+existed carry no `private` field and are treated as non-shareable by every
+network-facing read until the next start re-indexes them (no schema bump, so the
+user's index is never wiped).
+
 ### Torrent creation (v0.3.0)
 
 SwartzNet can build new `.torrent` files from local content via `Engine.CreateTorrent(CreateTorrentOptions)` and `CreateTorrentFile(opts, outPath)`. Both wrap `metainfo.Info.BuildFromFilePath` plus bencode serialization and an atomic temp-file rename for the on-disk variant. The GUI surfaces this as "Create Torrent" in the Downloads toolbar, accepting:
@@ -508,15 +522,13 @@ Codes:
 
 ```
 {
-  "msg_type": 3,
-  "peers": [
-    {"ip": <4|16 bytes>, "port": <u16>, "cap": "L1F1C0P0", "pk": <32-byte pubkey or absent>},
-    ...
-  ]
+  "msg_type": 3, "v": 1, "services": <bitfield>,
+  "pk": <own publisher key, optional>,
+  "endorsed": [<publisher key>, ...], "endorsed_at": <unix s>, "endorsed_sig": <64 bytes>
 }
 ```
 
-This is the gossip primitive for §4.3's "gossip-discovered indexer pubkeys." Whenever a peer connects a new `sn_search`-capable peer, it may opt to push an announcement to peers it's already talking to. Rate limit: at most one `peer_announce` per connection per 10 minutes, at most 20 entries per message. Modelled on BEP-11 PEX.
+Each side announces itself once per connection: capabilities, publisher key (which feeds §4.3's lookup set) and, if the user opted in, a signed list of publishers it vouches for. Normative format and checks: `docs/06-bep-sn_search-draft.md`. (The original design carried addresses of other peers here; `sn_peers`, `docs/13`, does that now.)
 
 ### 5.3 Ranking
 
@@ -670,8 +682,20 @@ The last row is the most important: **there is no distinction between "our" DHT 
 |---|---|
 | Both advertise `sn_search` in LTEP handshake | Search channel is negotiated; queries and results flow. |
 | One has `C1` (content search), the other `C0` | Queries with `scope: "c"` from the C1 client to the C0 client return `reject code: 2`. Name/filelist queries work normally. |
-| Both run the DHT publisher | Both add each other's pubkeys to their gossip-discovered indexer set after first `lt_search` handshake. *Implemented: the LTEP `peer_announce` frame carries a `pk` field (32-byte ed25519) when the sender has `caps.Publisher == 1`. The receiver stashes it on its `PeerState.PublisherPubkey` and forwards it to an `IndexerSink` attached to `*dhtindex.Lookup`, so subsequent `search --dht` fan-outs auto-include the peer. Non-publishers (`Publisher == 0`) suppress `pk` — pure subscribers cannot pollute the indexer set.* |
+| Both run the DHT publisher | Both add each other's pubkeys to their gossip-discovered indexer set after first `lt_search` handshake. *Implemented: the LTEP `peer_announce` frame carries a `pk` field (32-byte ed25519) when the sender has `caps.Publisher == 1`. The receiver stashes it on its `PeerState.PublisherPubkey` and forwards it to an `IndexerSink` attached to `*dhtindex.Lookup`, so subsequent `search --dht` fan-outs auto-include the peer (at most 128 announced keys, 8 per host). Non-publishers (`Publisher == 0`) suppress `pk` — pure subscribers cannot pollute the indexer set.* |
 | One has `sn_search_v: 1`, the other `sn_search_v: 2` (future) | The `v: 1` client ignores fields it doesn't understand in messages from the `v: 2` client (bencode's dict-based schema gives us forward compatibility for free). |
+
+### 8.5 Capable-peer discovery (rendezvous + `sn_peers` PEX)
+
+See `12-rendezvous-draft.md` and `13-bep-sn_peers-draft.md` for the full specs.
+
+| Test | Expected behaviour |
+|---|---|
+| Vanilla DHT node receives our `announce_peer`/`get_peers` for a rendezvous infohash | Served exactly like any other torrent's infohash — the node cannot tell a rendezvous infohash from a real torrent's. No new DHT verb. |
+| Vanilla client is a peer in a rendezvous swarm | We do the standard BT+LTEP handshake; it does not advertise `sn_search`, so we never send it a search or `sn_peers` message. It sees a normal (if idle) peer. |
+| `sn_search` peer that does NOT advertise `BitPeerGossip` (bit 10) | Never receives an `sn_peers` frame, and its address is never included in gossip to others (consent model). |
+| Two SwartzNet nodes, both `BitPeerGossip`, meet in a rendezvous swarm | They exchange `sn_peers` (msg_type 9); each introduces the other's learned addresses to its rendezvous swarms, densifying the overlay. |
+| Malicious `sn_peers` with loopback/private/oversized address list | Records past the 32-cap and malformed trailing bytes are dropped on decode; loopback/unspecified/link-local/private IPs are filtered before any dial; no address is dialed outside a swarm we already joined. |
 
 ---
 

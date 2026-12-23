@@ -3,7 +3,7 @@
 # confirm/flag path — exercised against the real dist/swartznet binary.
 # Cumulative with dod-slice0..4.
 set -u
-ROOT=/home/kartofel/Claude/swartznet
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$ROOT/dist/swartznet"
 GOLDEN="$ROOT/internal/reputation/testdata/known-good.bloom"
 WORK=$(mktemp -d)
@@ -15,7 +15,7 @@ cleanup() {
   for p in $PIDS; do kill -0 "$p" 2>/dev/null && kill -9 "$p" 2>/dev/null; done
   rm -rf "$WORK"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT; trap 'exit 130' INT TERM
 
 pop_bits() { # <api-addr>
   curl -s "http://$1/status" \

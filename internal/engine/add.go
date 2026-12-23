@@ -115,6 +115,20 @@ func (e *Engine) AddTorrentBytes(raw []byte) (*Handle, error) {
 		return nil, err
 	}
 	signedBy := e.verifyTorrentSignature(raw, ihHex)
+
+	// Conservative content adoption: when the user already holds this
+	// torrent's content at <DataDir>/<name> (exact file list, exact lengths,
+	// first-piece hash match), seed in place instead of re-downloading into
+	// the default layout. The probe is side-effect-free and fails closed to
+	// the normal path on any doubt. It must run BEFORE the first add —
+	// anacrolix caches a torrent by infohash, so the storage layout can only
+	// be chosen up front.
+	if info, err := mi.UnmarshalInfo(); err == nil {
+		if root := e.probeAdoption(&info, ihHex); root != "" {
+			return e.addSeedSpec(mi, raw, "file", root, signedBy)
+		}
+	}
+
 	e.mu.Lock()
 	if e.closed {
 		e.mu.Unlock()
@@ -212,7 +226,7 @@ func (e *Engine) AddTorrentMetaInfo(mi *metainfo.MetaInfo) (*Handle, error) {
 	e.mu.Unlock()
 	if !existed {
 		e.spawnVerify(h)
-		raw, mErr := bencode.Marshal(*mi)
+		raw, mErr := marshalSessionCopy(h.T, mi)
 		if mErr != nil {
 			e.log.Warn("engine.session_metainfo_marshal_err", "info_hash", h.InfoHashHex(), "err", mErr)
 			raw = nil
@@ -220,6 +234,29 @@ func (e *Engine) AddTorrentMetaInfo(mi *metainfo.MetaInfo) (*Handle, error) {
 		e.persistSeedAdd(h, "metainfo", raw, "", "")
 	}
 	return h, nil
+}
+
+// marshalSessionCopy bencodes the metainfo persisted as the session's torrent
+// copy, with a fail-safe against the InfoBytes-omitempty trap: a caller-built
+// MetaInfo that populated only an Info struct (no InfoBytes) marshals WITHOUT
+// the "info" dict, so the session copy would fail metainfo.Load on every
+// restore and the torrent would re-add broken forever. When the caller's
+// metainfo carries no InfoBytes we backfill from the LIVE torrent's metainfo
+// (anacrolix's Torrent.Metainfo always populates InfoBytes once metadata is
+// known), so the persisted copy is always reloadable. If neither has InfoBytes
+// we still marshal (best effort); the callers degrade to raw=nil on a nil
+// result, which simply skips the copy.
+func marshalSessionCopy(t *torrent.Torrent, mi *metainfo.MetaInfo) ([]byte, error) {
+	if mi != nil && len(mi.InfoBytes) == 0 && t != nil {
+		live := t.Metainfo()
+		if len(live.InfoBytes) > 0 {
+			mi.InfoBytes = live.InfoBytes
+		}
+	}
+	if mi == nil {
+		return bencode.Marshal(metainfo.MetaInfo{})
+	}
+	return bencode.Marshal(*mi)
 }
 
 // AddTorrentMetaInfoSeedFrom adds a metainfo whose content already lives at
@@ -374,7 +411,10 @@ func (e *Engine) upgradeMagnetSession(h *Handle) {
 	skip := false
 	for _, ent := range e.sess.list() {
 		if ent.InfoHash == ihHex {
-			if ent.TorrentFile != "" || ent.AddedVia == "file" || ent.AddedVia == "metainfo" {
+			// A named copy only counts while it is still on disk: a restore that
+			// fell back to the magnet leaves the stale name behind, and the copy
+			// must then be written again.
+			if ent.AddedVia == "file" || ent.AddedVia == "metainfo" || e.sessionCopyPresent(ent.TorrentFile) {
 				skip = true
 			}
 			break
@@ -408,4 +448,13 @@ func (e *Engine) upgradeMagnetSession(h *Handle) {
 	if !existed {
 		_ = os.Remove(filepath.Join(e.sess.torrentsDir, tname))
 	}
+}
+
+// sessionCopyPresent reports whether the named torrents/ copy exists as a file.
+func (e *Engine) sessionCopyPresent(name string) bool {
+	if name == "" || name != filepath.Base(name) {
+		return false
+	}
+	st, err := os.Stat(filepath.Join(e.sess.torrentsDir, name))
+	return err == nil && st.Mode().IsRegular() && st.Size() > 0
 }

@@ -29,7 +29,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-GO="${GO:-/usr/local/go/bin/go}"
+. "$(dirname "${BASH_SOURCE[0]}")/go-env.sh"
 BIN="${REPO_ROOT}/dist/swartznet"
 FIXTURE_ROOT="${REPO_ROOT}/testbed/fixture-swarm"
 CONTENT_ROOT="${FIXTURE_ROOT}/content/testbed-swarm-corpus"

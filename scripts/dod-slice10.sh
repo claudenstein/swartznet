@@ -6,20 +6,20 @@
 # persistence are driven against the real dist/swartznet binary. Cumulative
 # with dod-slice0..9.
 set -u
-ROOT=/home/kartofel/Claude/swartznet
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$ROOT/dist/swartznet"
-GO=/usr/local/go/bin/go
+. "$(dirname "${BASH_SOURCE[0]}")/go-env.sh"
 WORK=$(mktemp -d)
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "ok   - $1"; }
 fail() { FAIL=$((FAIL+1)); echo "FAIL - $1"; }
 PIDS=""
 cleanup() { for p in $PIDS; do kill -0 "$p" 2>/dev/null && kill -9 "$p" 2>/dev/null; done; rm -rf "$WORK"; }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT; trap 'exit 130' INT TERM
 wait_status() { for i in $(seq 1 100); do curl -s "http://$1/status" >/dev/null 2>&1 && return 0; sleep 0.1; done; return 1; }
 
 cd "$ROOT"
-run_go() { if $GO test -race "$2" -run "$3" -count=1 >"$WORK/$1.log" 2>&1; then ok "$4"; else fail "$4 — $(tail -4 "$WORK/$1.log")"; fi; }
+. "$ROOT/scripts/dod-lib.sh"
 
 # ======================================================================
 # Part 1 — companion logic + the security pipeline + real 2-engine e2e (Go, -race)
@@ -75,8 +75,8 @@ grep -q 'Companion subscriber started' "$WORK/d1.out" && ok "node prints 'Compan
 # torrent (regtest re-publishes every ~10s; the payload is written before the
 # pointer put, which itself fails-closed on the isolated DHT).
 COMPDIR="$XDG_DATA_HOME/swartznet/companion"
-for i in $(seq 1 150); do ls "$COMPDIR"/swartznet-content-index-*.json.gz >/dev/null 2>&1 && break; sleep 0.1; done
-ls "$COMPDIR"/swartznet-content-index-*.json.gz >/dev/null 2>&1 \
+for i in $(seq 1 150); do ls "$COMPDIR"/*swartznet-content-index-*.json.gz >/dev/null 2>&1 && break; sleep 0.1; done
+ls "$COMPDIR"/*swartznet-content-index-*.json.gz >/dev/null 2>&1 \
   && ok "companion publisher wrote a gz-JSON index from the indexed corpus" || fail "no companion payload written"
 
 # GET /companion renders the publisher pubkey (from the loaded identity).

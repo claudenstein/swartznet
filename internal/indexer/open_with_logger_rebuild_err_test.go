@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/blevesearch/bleve/v2"
@@ -20,6 +21,9 @@ import (
 //
 // Skipped on Windows + as root.
 func TestOpenWithLoggerSchemaRebuildRemoveAllError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix permission bits")
+	}
 	t.Parallel()
 	if os.Getuid() == 0 {
 		t.Skip("running as root, chmod 0o500 doesn't deny writes")

@@ -1,7 +1,8 @@
 #!/bin/bash
 # Slice 0 Definition-of-Done: drive the real dist/swartznet binary.
 set -u
-BIN=/home/kartofel/Claude/swartznet/dist/swartznet
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BIN="$ROOT/dist/swartznet"
 WORK=$(mktemp -d)
 # Hermetic XDG root: identity auto-creation (Slice 1+) follows the default
 # path and must never touch the operator's real ~/.local/share/swartznet.
@@ -15,7 +16,10 @@ check() { # check <desc> <expr...>
 }
 
 # --- CLI basics -------------------------------------------------------------
-out=$("$BIN" version); [ "$out" = "swartznet v0.9.0-dev" ] && ok "version output" || fail "version output: $out"
+# The version string moves with every bump: pin its shape, and make /healthz
+# agree with the CLI instead of hard-coding a literal that goes stale.
+out=$("$BIN" version); VER=${out#swartznet }
+echo "$out" | grep -Eq '^swartznet v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' && ok "version output" || fail "version output: $out"
 "$BIN" help | grep -q "SWARTZNET_LOG" && ok "help documents SWARTZNET_LOG" || fail "help documents SWARTZNET_LOG"
 "$BIN" help | grep -q "SWARTZNET_UNSAFE" && ok "help documents SWARTZNET_UNSAFE" || fail "help documents SWARTZNET_UNSAFE"
 "$BIN" wat >/dev/null 2>"$WORK/unk.err"; [ $? -eq 2 ] && ok "unknown command exit 2" || fail "unknown command exit 2"
@@ -50,14 +54,15 @@ bloom=d.pop("bloom")
 assert bloom["hash_functions"]==7 and bloom["population_bits"]==0, bloom
 assert bloom["estimated_items"]==0 and bloom["bit_size"]>0, bloom
 assert d.pop("reputation")=={"known_indexers":0}, d
+assert d.pop("rendezvous")=={"swarms":0,"peer_gossip":False}, d
 assert d=={"local":{"indexed":False,"doc_count":0},"swarm":{"known_peers":0,"capable_peers":0},"publisher":{"total_keywords":0,"total_hits":0}}, d
-' && ok "/status golden body (+pubkey, +bloom, +reputation)" || fail "/status golden body: $BODY"
+' && ok "/status golden body (+pubkey, +bloom, +reputation, +rendezvous)" || fail "/status golden body: $BODY"
 CT=$(curl -s -o /dev/null -w '%{content_type}' "http://$ADDR/status")
 [ "$CT" = "application/json" ] && ok "/status content-type" || fail "/status content-type: $CT"
 
 # healthz
 curl -s "http://$ADDR/healthz" | grep -q '"ok":true' && ok "/healthz ok" || fail "/healthz ok"
-curl -s "http://$ADDR/healthz" | grep -q '"version":"v0.9.0-dev"' && ok "/healthz version" || fail "/healthz version"
+curl -s "http://$ADDR/healthz" | grep -q "\"version\":\"$VER\"" && ok "/healthz version" || fail "/healthz version"
 
 # thin-client status agrees with curl
 "$BIN" status --api-addr "$ADDR" >"$WORK/st.txt" 2>"$WORK/st.err"

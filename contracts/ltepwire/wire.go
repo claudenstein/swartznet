@@ -37,6 +37,26 @@ const MaxEndorsedPerAnnounce = 10
 // wire-bloat vector (§6 defect c).
 const MaxHitNameBytes = 60
 
+// Result-frame decode caps. The OUTBOUND side already caps a response at 100
+// hits (docs/06 §Security), but the INBOUND side decoded whatever a peer sent:
+// a single multi-megabyte msg_type=1 frame with thousands of hits (each hit
+// also carrying unbounded `matches`) forced a full decode + merge on OUR side
+// — a per-frame amplification paid on the local index. These caps make the
+// decode side match the documented responder cap: decode truncates rather than
+// fails, so a slightly-over-cap but otherwise valid frame still works and wire
+// compatibility is untouched.
+const (
+	// MaxResultHits bounds the hit list a decoded result carries (the
+	// documented responder cap).
+	MaxResultHits = 100
+	// MaxMatchesPerHit bounds the file-match list of one decoded hit.
+	MaxMatchesPerHit = 16
+	// MaxResultBytes bounds one decoded result frame. 100 hits × bounded
+	// fields is far under this; a legitimate frame never approaches it, while a
+	// hostile multi-megabyte frame is rejected before any deep decode.
+	MaxResultBytes = 256 * 1024
+)
+
 // Message-type discriminators. FROZEN and append-only — never renumber. 0–3 are
 // built here; 4–8 are reserved for the RIBLT sync slice.
 const (
@@ -49,7 +69,13 @@ const (
 	MsgTypeSyncNeed     = 6 // reserved (Slice 8)
 	MsgTypeSyncRecords  = 7 // reserved (Slice 8)
 	MsgTypeSyncEnd      = 8 // reserved (Slice 8)
+	MsgTypeSnPeers      = 9 // sn_peers PEX (capable-peer discovery)
 )
+
+// MaxPeersPerGossip caps the addresses carried in one sn_peers frame. Encode
+// errors on overflow, decode truncates — bounds both wire size and the
+// downstream dial work a single gossip can trigger.
+const MaxPeersPerGossip = 32
 
 // Reject codes carried in the `code` field of a reject frame.
 const (
@@ -127,6 +153,32 @@ type PeerAnnounce struct {
 	Services uint64   `bencode:"services,omitempty"`
 	Pk       []byte   `bencode:"pk,omitempty"`
 	Endorsed [][]byte `bencode:"endorsed,omitempty"`
+	// EndorsedAt (Unix seconds) and EndorsedSig authenticate Endorsed as a
+	// statement of Pk, see SignEndorsements. A receiver MUST ignore a list without
+	// a valid signature; older nodes ignore both keys.
+	EndorsedAt  int64  `bencode:"endorsed_at,omitempty"`
+	EndorsedSig []byte `bencode:"endorsed_sig,omitempty"`
+}
+
+// CompactAddr is one peer endpoint carried in an sn_peers frame. IP is 4 bytes
+// (IPv4) or 16 bytes (IPv6); Port is the TCP port. Kept net-free so
+// contracts/ltepwire has no net dependency — the swarmsearch/engine layer maps
+// it to/from net types.
+type CompactAddr struct {
+	IP   []byte
+	Port uint16
+}
+
+// SnPeers is msg_type 9: a peer-exchange gossip of sn_search-capable peer
+// endpoints, so the capable-peer overlay self-densifies. It carries NO txid. V4
+// is a packed list of 6-byte compact IPv4 endpoints (4-byte addr + 2-byte
+// big-endian port); V6 is a packed list of 18-byte compact IPv6 endpoints (16 +
+// 2) — the BEP-11 PEX convention. Exchanged ONLY between peers that advertise
+// BitPeerGossip; a vanilla peer never sees it.
+type SnPeers struct {
+	MsgType int    `bencode:"msg_type"`
+	V4      []byte `bencode:"v4,omitempty"`
+	V6      []byte `bencode:"v6,omitempty"`
 }
 
 // peekHeader is the minimal decode used to discriminate an inbound frame: it
@@ -225,14 +277,58 @@ func DecodeQuery(payload []byte) (Query, error) {
 	return q, nil
 }
 
-// DecodeResult unmarshals and re-asserts msg_type == result.
+// DecodeResult unmarshals and re-asserts msg_type == result. The decode side
+// is bounded to match the documented responder cap (docs/06 §Security): a frame
+// larger than MaxResultBytes is rejected before any deep decode, and the hit /
+// per-hit match lists are truncated to MaxResultHits / MaxMatchesPerHit rather
+// than decoded whole — a hostile oversized result must not force unbounded
+// decode + merge work on the receiver.
 func DecodeResult(payload []byte) (Result, error) {
+	if len(payload) > MaxResultBytes {
+		return Result{}, fmt.Errorf("ltepwire: result frame too large (%d > %d)", len(payload), MaxResultBytes)
+	}
 	var r Result
 	if err := decodeBounded(payload, &r); err != nil {
 		return Result{}, err
 	}
 	if r.MsgType != MsgTypeResult {
 		return Result{}, fmt.Errorf("ltepwire: not a result, msg_type=%d", r.MsgType)
+	}
+	if len(r.Hits) > MaxResultHits {
+		r.Hits = r.Hits[:MaxResultHits]
+	}
+	if r.Total < 0 {
+		r.Total = 0
+	}
+	for i := range r.Hits {
+		h := &r.Hits[i]
+		if m := len(h.Matches); m > MaxMatchesPerHit {
+			h.Matches = h.Matches[:MaxMatchesPerHit]
+		}
+		// Decode-side tolerance: the encoder already normalizes these, but a
+		// hostile peer does not use our encoder. Without this a rank of
+		// MaxInt64 or a negative one skews the merge, and a ~250 KB name
+		// reaches the UI. Wire format is unchanged.
+		h.Rank = clampRank(h.Rank)
+		if h.S < 0 {
+			h.S = 0
+		}
+		if h.L < 0 {
+			h.L = 0
+		}
+		if h.Sz < 0 {
+			h.Sz = 0
+		}
+		if h.T < 0 {
+			h.T = 0
+		}
+		h.N = truncateUTF8(h.N, MaxHitNameBytes)
+		for j := range h.Matches {
+			if h.Matches[j].FI < 0 {
+				h.Matches[j].FI = 0
+			}
+			h.Matches[j].FP = truncateUTF8(h.Matches[j].FP, MaxHitNameBytes)
+		}
 	}
 	return r, nil
 }
@@ -274,6 +370,74 @@ func DecodePeerAnnounce(payload []byte) (PeerAnnounce, error) {
 		pa.Endorsed = clean
 	}
 	return pa, nil
+}
+
+// EncodeSnPeers stamps msg_type and packs addrs into an sn_peers frame, split by
+// IP family. It ERRORS if any address has an IP that is not 4 or 16 bytes, or if
+// the total exceeds MaxPeersPerGossip (the asymmetric-encode half). Port is
+// written big-endian.
+func EncodeSnPeers(addrs []CompactAddr) ([]byte, error) {
+	if len(addrs) > MaxPeersPerGossip {
+		return nil, fmt.Errorf("ltepwire: sn_peers %d addrs exceeds cap %d", len(addrs), MaxPeersPerGossip)
+	}
+	var v4, v6 []byte
+	for _, a := range addrs {
+		switch len(a.IP) {
+		case 4:
+			v4 = append(v4, a.IP...)
+			v4 = append(v4, byte(a.Port>>8), byte(a.Port))
+		case 16:
+			v6 = append(v6, a.IP...)
+			v6 = append(v6, byte(a.Port>>8), byte(a.Port))
+		default:
+			return nil, fmt.Errorf("ltepwire: sn_peers ip must be 4 or 16 bytes, got %d", len(a.IP))
+		}
+	}
+	return bencode.Marshal(SnPeers{MsgType: MsgTypeSnPeers, V4: v4, V6: v6})
+}
+
+// DecodeSnPeers unmarshals an sn_peers frame and unpacks its compact endpoint
+// lists. It is tolerant (the asymmetric-decode half): trailing bytes that don't
+// complete a 6-/18-byte record are dropped, the total is truncated to
+// MaxPeersPerGossip, and records with a zero IP or zero port are skipped as
+// unusable. IP sanity (loopback/unspecified/etc.) is the caller's job — this
+// layer is net-free.
+func DecodeSnPeers(payload []byte) ([]CompactAddr, error) {
+	var sp SnPeers
+	if err := decodeBounded(payload, &sp); err != nil {
+		return nil, err
+	}
+	if sp.MsgType != MsgTypeSnPeers {
+		return nil, fmt.Errorf("ltepwire: not an sn_peers, msg_type=%d", sp.MsgType)
+	}
+	out := make([]CompactAddr, 0, MaxPeersPerGossip)
+	for i := 0; i+6 <= len(sp.V4) && len(out) < MaxPeersPerGossip; i += 6 {
+		ip := append([]byte(nil), sp.V4[i:i+4]...)
+		port := uint16(sp.V4[i+4])<<8 | uint16(sp.V4[i+5])
+		if port == 0 || isZeroIP(ip) {
+			continue
+		}
+		out = append(out, CompactAddr{IP: ip, Port: port})
+	}
+	for i := 0; i+18 <= len(sp.V6) && len(out) < MaxPeersPerGossip; i += 18 {
+		ip := append([]byte(nil), sp.V6[i:i+16]...)
+		port := uint16(sp.V6[i+16])<<8 | uint16(sp.V6[i+17])
+		if port == 0 || isZeroIP(ip) {
+			continue
+		}
+		out = append(out, CompactAddr{IP: ip, Port: port})
+	}
+	return out, nil
+}
+
+// isZeroIP reports whether every byte of ip is zero (an unusable endpoint).
+func isZeroIP(ip []byte) bool {
+	for _, b := range ip {
+		if b != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func clampRank(r int) int {

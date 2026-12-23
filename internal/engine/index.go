@@ -31,7 +31,7 @@ func (e *Engine) SetIndex(idx *indexer.Index) {
 	// answer from the same index — swarmsearch never imports Bleve.
 	if e.swarm != nil {
 		if idx != nil {
-			e.swarm.SetSearcher(&indexerSearcher{idx: idx})
+			e.swarm.SetSearcher(&indexerSearcher{idx: idx, isPrivate: e.isPrivateInfoHash})
 		} else {
 			e.swarm.SetSearcher(nil)
 		}
@@ -79,7 +79,7 @@ func (e *Engine) autoIndex(h *Handle) {
 	// Companion bookkeeping torrents are never indexed, minted, or Layer-D
 	// published — they would otherwise pollute this node's own published corpus
 	// and leak "swartznet-content-index-*" filenames onto the DHT keyword index.
-	if h.companion {
+	if h.companion || h.rendezvous {
 		return
 	}
 	// Wait for metadata WITHOUT a wall-clock cap (bounded by engine close +
@@ -93,6 +93,15 @@ func (e *Engine) autoIndex(h *Handle) {
 	case <-h.removed:
 		return
 	}
+	// A BEP-27 private torrent never leaves the node: no Aggregate records, no
+	// Layer-D keywords, no sn_search presence. It still gets its torrent doc
+	// below (flagged private) so the owner's own local search finds it.
+	if h.isPrivate() {
+		e.purgePrivateConns(h)
+		e.writeTorrentDoc(h)
+		return
+	}
+	e.reconnectDeferred(h)
 	// Mint Aggregate records from the torrent name-keywords BEFORE the Layer-L
 	// gate: a signing node contributes to reconciliation even with --no-index
 	// (gated on the signer + cache, not on per-torrent indexing).
@@ -170,6 +179,7 @@ func (e *Engine) indexerDocFromTorrent(h *Handle) indexer.TorrentDoc {
 		SizeBytes: t.Length(),
 		FileCount: len(paths),
 		SignedBy:  h.SignedBy(),
+		Private:   h.isPrivate(),
 	}
 }
 
@@ -189,6 +199,13 @@ func (e *Engine) ingestFileEvents(h *Handle) {
 		case ev, ok := <-events:
 			if !ok {
 				return
+			}
+			go e.finishPartFile(h, ev.FileIndex)
+			// A finished file may complete the user's whole selection: the
+			// torrent then stops occupying a queue slot (promoteQueued runs only
+			// on whole-torrent completion otherwise, stranding the queue).
+			if !h.isPaused() && !h.isQueued() && !h.isActive() {
+				go e.promoteQueued()
 			}
 			_, pipeline := e.index()
 			if pipeline == nil || !h.isIndexing() {
@@ -303,4 +320,14 @@ func (e *Engine) IndexStats(ihHex string) (processed, extracted int) {
 func (e *Engine) Index() *indexer.Index {
 	idx, _ := e.index()
 	return idx
+}
+
+// IsPrivateTorrent reports whether a torrent in the session is BEP-27 private.
+func (e *Engine) IsPrivateTorrent(ihHex string) bool { return e.isPrivateInfoHash(ihHex) }
+
+// isPrivateInfoHash reports whether a LIVE torrent with this infohash is BEP-27
+// private (the indexer flag covers torrents no longer in the session).
+func (e *Engine) isPrivateInfoHash(ihHex string) bool {
+	h, err := e.handleByHex(ihHex)
+	return err == nil && h.isPrivate()
 }

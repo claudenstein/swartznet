@@ -49,6 +49,8 @@ type IndexerInfo struct {
 	// set is capped + FIFO-evicted so a peer flooding fresh-keypair sync records
 	// cannot grow the lookup set (and per-query DHT fanout) without bound.
 	Auto bool
+	// Origin groups auto entries by the host that announced them (may be empty).
+	Origin string
 }
 
 // maxAutoIndexers caps the gossip-discovered indexer set. Explicit operator
@@ -56,6 +58,10 @@ type IndexerInfo struct {
 // choice; only untrusted auto-discovered pubkeys are capped. The value also
 // bounds Query's per-search DHT fanout for the auto set.
 const maxAutoIndexers = 128
+
+// maxAutoIndexersPerOrigin is one host's share of the auto set: past it, a new
+// key replaces that host's own oldest one instead of an honest publisher's.
+const maxAutoIndexersPerOrigin = 8
 
 // LookupHit is a deduplicated Layer-D result across all responding indexers.
 type LookupHit struct {
@@ -119,13 +125,13 @@ func (l *Lookup) SetMinIndexerScore(s float64) {
 func (l *Lookup) AddIndexer(pubkey [32]byte, label string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.addIndexerLocked(pubkey, label, false)
+	l.addIndexerLocked(pubkey, label, "", false)
 }
 
 // addIndexerLocked upserts an indexer. auto marks a gossip-discovered entry,
 // which is subject to the maxAutoIndexers cap (oldest auto entry evicted first).
 // Caller holds l.mu.
-func (l *Lookup) addIndexerLocked(pubkey [32]byte, label string, auto bool) {
+func (l *Lookup) addIndexerLocked(pubkey [32]byte, label, origin string, auto bool) {
 	if existing, ok := l.indexers[pubkey]; ok {
 		if !auto {
 			// Explicit (re-)add: original unconditional label update, and promote
@@ -139,21 +145,24 @@ func (l *Lookup) addIndexerLocked(pubkey [32]byte, label string, auto bool) {
 		return
 	}
 	if auto {
-		l.evictOldestAutoIfFullLocked()
+		if origin != "" {
+			l.evictOldestAutoLocked(maxAutoIndexersPerOrigin, func(i IndexerInfo) bool { return i.Origin == origin })
+		}
+		l.evictOldestAutoLocked(maxAutoIndexers, func(IndexerInfo) bool { return true })
 	}
-	l.indexers[pubkey] = IndexerInfo{PubKey: pubkey, Label: label, AddedAt: time.Now(), Auto: auto}
+	l.indexers[pubkey] = IndexerInfo{PubKey: pubkey, Label: label, AddedAt: time.Now(), Auto: auto, Origin: origin}
 }
 
-// evictOldestAutoIfFullLocked drops the oldest auto-discovered indexer when the
-// auto set is at capacity, so a new auto entry cannot grow the set past the cap.
-// Caller holds l.mu.
-func (l *Lookup) evictOldestAutoIfFullLocked() {
+// evictOldestAutoLocked drops the oldest auto-discovered indexer among those
+// matching in when they are at limit, so a new auto entry cannot grow them past
+// it. Caller holds l.mu.
+func (l *Lookup) evictOldestAutoLocked(limit int, in func(IndexerInfo) bool) {
 	autoCount := 0
 	var oldestKey [32]byte
 	var oldest time.Time
 	found := false
 	for k, info := range l.indexers {
-		if !info.Auto {
+		if !info.Auto || !in(info) {
 			continue
 		}
 		autoCount++
@@ -161,7 +170,7 @@ func (l *Lookup) evictOldestAutoIfFullLocked() {
 			oldest, oldestKey, found = info.AddedAt, k, true
 		}
 	}
-	if autoCount >= maxAutoIndexers && found {
+	if autoCount >= limit && found {
 		delete(l.indexers, oldestKey)
 	}
 }
@@ -206,7 +215,18 @@ func (l *Lookup) Indexers() []IndexerInfo {
 func (l *Lookup) NotePublisherSeen(pubkey [32]byte) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.addIndexerLocked(pubkey, "", true)
+	l.addIndexerLocked(pubkey, "", "", true)
+}
+
+// NoteGossipIndexer satisfies swarmsearch.IndexerSink: a connected peer announced
+// that it publishes under pubkey, so its hits become reachable by our lookups.
+// The claim is not authenticated, and need not be: whatever we then fetch is
+// signed by that key. Capped like NotePublisherSeen, plus a share per origin
+// host. The label stays empty so results show the key, never a peer's address.
+func (l *Lookup) NoteGossipIndexer(pubkey [32]byte, origin string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.addIndexerLocked(pubkey, "", origin, true)
 }
 
 // Query runs a Layer-D keyword lookup. The keyword is the MOST-DISTINCTIVE
@@ -216,7 +236,7 @@ func (l *Lookup) NotePublisherSeen(pubkey [32]byte) {
 // into the DHT. An empty indexer set (or one filtered empty by the reputation
 // cutoff) yields an empty response, not an error.
 func (l *Lookup) Query(ctx context.Context, query string) (*LookupResponse, error) {
-	keyword := token.MostDistinctive(token.Tokenize(query))
+	keyword := token.MostDistinctive(nameKeywords(query))
 	if keyword == "" {
 		return nil, errors.New("dhtindex: query produces no tokens")
 	}

@@ -64,8 +64,7 @@ type Daemon struct {
 	// Indexer open failure aborts New (the second fatal subsystem).
 	Idx *indexer.Index
 	// admission is the deny-by-default publisher-admission engine backing
-	// the /aggregate counts. Its live feeder channels arrive with the
-	// Aggregate slices; here it is correctly empty.
+	// the /aggregate counts and the DHT lookup set (see startAdmission).
 	admission *admission.AdmissionEngine
 	// CompPub / CompSub are the companion index publisher / subscriber worker
 	// (Slice 10); nil when their independent gates were unmet or a degraded
@@ -162,16 +161,8 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 		eng.SetIndex(idx)
 	}
 
-	// The deny-by-default admission engine. Its reputation view adapts the
-	// engine's tracker (nil-safe: an unknown pubkey scores the neutral
-	// prior). Empty anchors ship by design — a curated seeds.json is a
-	// release prerequisite, not code (B8/B9). Construction failure is
-	// non-fatal (the engine only backs /aggregate counts).
-	if adm, err := admission.NewEngine(admission.DefaultPolicy(), reputationView{eng: eng}, admission.DefaultAnchorPubkeys, log); err != nil {
-		log.Warn("daemon.admission_init_err", "err", err)
-	} else {
-		d.admission = adm
-	}
+	// Deny-by-default publisher admission. A failure is not fatal.
+	d.startAdmission(eng)
 
 	// (companion, bootstrap land here, in that order.)
 
@@ -231,6 +222,12 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 	// Per-entry failures only warn.
 	_ = eng.RestoreSession()
 
+	// Rendezvous (capable-peer discovery): join the configured meeting-point
+	// swarms on the mainline DHT so sn_search peers find each other. Deterministic
+	// control — the manager owns the swarm set. Skipped when the DHT is off, since
+	// a rendezvous swarm can't find peers without it.
+	startRendezvous(d, eng, opts.Cfg, log)
+
 	// The search mux is built unconditionally (not gated on the HTTP API) so
 	// every frontend — CLI, web UI, and the native GUI — fans out through the
 	// SAME three-layer mux, never its own reconciliation. Always wire Layer S;
@@ -257,6 +254,8 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 		if d.Idx != nil {
 			apiOpts.IndexStats = adapter.indexStats
 			apiOpts.LocalDocCount = adapter.localDocCount
+			apiOpts.UnmarkedTorrents = adapter.unmarkedTorrents
+			apiOpts.SetIndexPrivacy = adapter.setIndexPrivacy
 		}
 		apiOpts.Adder = adapter
 		apiOpts.Control = adapter
@@ -273,6 +272,12 @@ func New(ctx context.Context, opts Options) (*Daemon, error) {
 		apiOpts.SwarmStatus = func() (int, int) {
 			sw := eng.SwarmSearch()
 			return sw.KnownPeers(), sw.CapablePeerCount()
+		}
+		apiOpts.RendezvousStatus = func() (int, bool) {
+			// Advertising sn_peers PEX is exactly "we have a rendezvous swarm to
+			// dial discovered peers into" (RuntimeFacts.PeerGossip = hasRendezvous).
+			n := len(eng.RendezvousInfoHashes())
+			return n, n > 0
 		}
 		if !opts.Cfg.DisableDHT {
 			apiOpts.DHTStats = eng.DHTRoutingTableSize

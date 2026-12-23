@@ -12,14 +12,18 @@ import (
 
 func testLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
-// fakeSearcher returns a fixed hit set.
+// fakeSearcher returns a fixed hit set. lastLimit records the limit the
+// handler passed to the most recent SearchLocal call (for clamp assertions).
 type fakeSearcher struct {
-	total int
-	hits  []LocalHit
-	err   error
+	total     int
+	hits      []LocalHit
+	err       error
+	lastLimit int
+	last      LocalQuery
 }
 
-func (f *fakeSearcher) SearchLocal(string, int) (int, []LocalHit, error) {
+func (f *fakeSearcher) SearchLocal(q LocalQuery) (int, []LocalHit, error) {
+	f.lastLimit, f.last = q.Limit, q
 	return f.total, f.hits, f.err
 }
 
@@ -145,7 +149,7 @@ func TestScopeCBeforeF(t *testing.T) {
 	}
 }
 
-// TestShareLocalOneFailsClosed: ShareLocal==1 rejects (no swarm-membership filter).
+// TestShareLocalOneFailsClosed: ShareLocal==1 rejects when no membership source is installed.
 func TestShareLocalOneFailsClosed(t *testing.T) {
 	p := New(testLog())
 	defer p.Close()
@@ -214,8 +218,8 @@ func TestStaleTxIDCharged(t *testing.T) {
 func TestMalformedChargedBeforeLookup(t *testing.T) {
 	p := New(testLog())
 	defer p.Close()
-	// Total>0 with zero hits = malformed.
-	frame, _ := ltepwire.EncodeResult(ltepwire.Result{TxID: 3, Total: 5, Hits: []ltepwire.Hit{}})
+	// A hit with a non-20-byte infohash = malformed.
+	frame, _ := ltepwire.EncodeResult(ltepwire.Result{TxID: 3, Total: 1, Hits: []ltepwire.Hit{{IH: []byte{1, 2, 3}}}})
 	p.routeResult("peer", mustDecodeResult(t, frame))
 	if p.ban.Score("peer") != ScoreMalformedResult {
 		t.Errorf("malformed score = %d, want %d", p.ban.Score("peer"), ScoreMalformedResult)
@@ -367,6 +371,11 @@ func TestReconciliationSyncFrameCharged(t *testing.T) {
 	p := New(testLog())
 	defer p.Close()
 	frame, _ := ltepwire.EncodeQuery(ltepwire.Query{TxID: 1, Q: "x"}) // valid header
+	// The peer has announced (without bit 9): only then is a sync frame abuse
+	// rather than a reordered frame.
+	p.NotePeerAdded("peer")
+	pa, _ := ltepwire.EncodePeerAnnounce(ltepwire.PeerAnnounce{})
+	p.HandleMessage("peer", pa, nil)
 	// Re-stamp msg_type to a sync type by hand-building the dict.
 	sync := []byte("d8:msg_typei4e4:txidi9ee")
 	_ = frame

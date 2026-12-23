@@ -114,6 +114,7 @@ func extractODTText(r io.Reader, maxOut int64) (string, error) {
 	var (
 		out         strings.Builder
 		skipDepth   int
+		xmlDepth    int
 		inParagraph bool
 	)
 
@@ -133,6 +134,10 @@ func extractODTText(r io.Reader, maxOut int64) (string, error) {
 
 		switch t := tok.(type) {
 		case xml.StartElement:
+			xmlDepth++
+			if xmlDepth > maxXMLDepth {
+				return "", fmt.Errorf("odt: xml nesting exceeds %d levels", maxXMLDepth)
+			}
 			local := t.Name.Local
 			switch local {
 			case "p", "h":
@@ -154,6 +159,7 @@ func extractODTText(r io.Reader, maxOut int64) (string, error) {
 			}
 
 		case xml.EndElement:
+			xmlDepth--
 			local := t.Name.Local
 			switch local {
 			case "automatic-styles", "styles", "font-face-decls", "scripts":
@@ -171,3 +177,10 @@ func extractODTText(r io.Reader, maxOut int64) (string, error) {
 func claimsODT(mime string, c Candidate) bool {
 	return mime == "application/vnd.oasis.opendocument.text"
 }
+
+// maxXMLDepth bounds element nesting in DOCX/ODT bodies. encoding/xml
+// keeps one stack entry per open element with no limit, and the output
+// guard never trips on a body of nothing but nested start tags, so a
+// ~64 KiB deflated "<a><a>..." file could otherwise allocate GiBs.
+// Real documents nest well under 100 levels.
+const maxXMLDepth = 256

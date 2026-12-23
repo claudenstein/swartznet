@@ -61,6 +61,12 @@ type SyncSession struct {
 	bytesIn    int
 	bytesOut   int
 	recordsIn  int
+	pushed     bool   // initiator: the push of what the peer lacks is over
+	cut        bool   // the hourly volume limit dropped records on our side
+	endStatus  string // status of the peer's sync_end, "" until it arrives
+	needSent   bool   // initiator: sync_need went out
+	needed     int    // ids it asked for
+	answered   int    // ids answered so far (records + missing)
 
 	// pendingSymbols buffers out-of-order symbol batches by their stream index
 	// so the async per-frame dispatch (goroutine per inbound frame) does not
@@ -70,6 +76,7 @@ type SyncSession struct {
 	doneReceived   bool
 	convergeFired  bool
 
+	startedAt    time.Time // immutable; bounds the total session age
 	lastActivity time.Time
 	stopPumpCh   chan struct{}
 	stopOnce     sync.Once
@@ -88,8 +95,13 @@ const maxPendingSymbolBatches = 32
 // touch updates the last-activity time (for lazy reaping). Caller holds mu.
 func (s *SyncSession) touch() { s.lastActivity = time.Now() }
 
-// stale reports whether the session has been idle longer than d.
+// stale reports whether the session has been idle longer than d, or is a
+// peer-opened one past SyncSessionMaxAge (a peer must not hold a slot forever by
+// keeping it busy; our own long syncs are not cut).
 func (s *SyncSession) stale(now time.Time, d time.Duration) bool {
+	if s.role == RoleResponder && now.Sub(s.startedAt) > SyncSessionMaxAge {
+		return true
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return now.Sub(s.lastActivity) > d
@@ -104,6 +116,7 @@ func (s *SyncSession) pumpDone() <-chan struct{} { return s.stopPumpCh }
 
 // NewSyncSession snapshots records into an indexed map + seeded encoder/decoder.
 func NewSyncSession(txid uint32, role syncRole, records []LocalRecord) *SyncSession {
+	now := time.Now()
 	s := &SyncSession{
 		txid:         txid,
 		role:         role,
@@ -112,7 +125,8 @@ func NewSyncSession(txid uint32, role syncRole, records []LocalRecord) *SyncSess
 		dec:          riblt.NewDecoder(),
 		maxSymbols:   ltepwire.DefaultSyncMaxSymbols,
 		maxBytes:     ltepwire.DefaultSyncMaxBytes,
-		lastActivity: time.Now(),
+		startedAt:    now,
+		lastActivity: now,
 		stopPumpCh:   make(chan struct{}),
 	}
 	for _, r := range records {
@@ -214,6 +228,12 @@ func (s *SyncSession) ApplySymbols(m ltepwire.SyncSymbols) error {
 	if m.TxID != s.txid {
 		return ErrSyncTxID
 	}
+	if s.role == RoleResponder {
+		// A responder only produces symbols. Accepting inbound ones would let a
+		// peer feed the decoder (and buffer batches) of a session that never
+		// needs them.
+		return ErrSyncPhase
+	}
 	s.phase = PhaseSymbolsFlowing
 	if m.Index < s.symbolsIn {
 		return nil // stale/duplicate — idempotent drop
@@ -283,6 +303,39 @@ func (s *SyncSession) Converged() bool {
 	return s.dec.Converged()
 }
 
+// Partial reports whether the responder ended its symbol stream (budget spent)
+// before the decoder resolved the difference: the diff is larger than the
+// symbol budget can carry (see docs/06, "Reconciliation capacity"), so the
+// result is incomplete and the caller should retry with a narrower filter.
+//
+// It is also true when the hourly volume limit dropped records on our side.
+func (s *SyncSession) Partial() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cut || (s.doneReceived && !s.dec.Converged())
+}
+
+// markPushed records that the initiator has nothing more to send.
+func (s *SyncSession) markPushed() {
+	s.mu.Lock()
+	s.pushed = true
+	s.mu.Unlock()
+}
+
+// markCut records that the hourly volume limit dropped records on our side.
+func (s *SyncSession) markCut() {
+	s.mu.Lock()
+	s.cut = true
+	s.mu.Unlock()
+}
+
+// outOfVolume reports whether either side ended the session for its limit.
+func (s *SyncSession) outOfVolume() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cut || s.endStatus == ltepwire.SyncStatusLimitExceeded
+}
+
 // Finalized reports whether the initiator has fired its (once-only) convergence
 // — i.e. the reconciliation request/push has been issued. This is the safe
 // signal for a caller to wait on before closing the session.
@@ -290,6 +343,15 @@ func (s *SyncSession) Finalized() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.convergeFired
+}
+
+// Settled reports whether an initiator session has nothing left to wait for: it
+// finalized, its own push is over, and every id it asked for was answered. The
+// answers can arrive while the push is still going out.
+func (s *SyncSession) Settled() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.convergeFired && s.needSent && s.pushed && s.answered >= s.needed
 }
 
 // NeedIDs returns the sorted ElementIDs the peer has that we lack (→ sync_need).
@@ -331,6 +393,7 @@ func (s *SyncSession) NeedFrame(ids [][32]byte) (ltepwire.SyncNeed, error) {
 		wire[i] = b[:]
 	}
 	s.phase = PhaseNeeded
+	s.needSent, s.needed = true, len(ids)
 	return ltepwire.SyncNeed{TxID: s.txid, IDs: wire}, nil
 }
 
@@ -370,16 +433,24 @@ func (s *SyncSession) BuildRecordsFrame(recs []LocalRecord, missing [][32]byte) 
 	if len(recs) > ltepwire.MaxRecordsPerMessage {
 		return ltepwire.SyncRecords{}, ErrSyncTooLarge
 	}
+	frameBytes := 32 * len(missing)
+	for _, r := range recs {
+		frameBytes += syncRecordWireSize(r)
+	}
+	// The responder honours the negotiated max_bytes (min of both sides) instead
+	// of streaming until the peer's own receive check aborts the session.
+	if s.role == RoleResponder && s.bytesOut+frameBytes > s.maxBytes {
+		return ltepwire.SyncRecords{}, ErrSyncBytesBudgetExceeded
+	}
+	s.bytesOut += frameBytes
 	wire := make([]ltepwire.SyncRecord, len(recs))
 	for i, r := range recs {
 		wire[i] = toWireRecord(r)
-		s.bytesOut += syncRecordWireSize(r)
 	}
 	miss := make([][]byte, len(missing))
 	for i, id := range missing {
 		b := id
 		miss[i] = b[:]
-		s.bytesOut += 32
 	}
 	s.phase = PhaseFulfilled
 	return ltepwire.SyncRecords{TxID: s.txid, Records: wire, Missing: miss}, nil
@@ -422,6 +493,7 @@ func (s *SyncSession) ApplyRecords(m ltepwire.SyncRecords) ([]LocalRecord, error
 	}
 	s.bytesIn += frameBytes
 	s.recordsIn += len(out)
+	s.answered += len(out) + len(m.Missing)
 	s.phase = PhaseFulfilled
 	return out, nil
 }
@@ -452,6 +524,7 @@ func (s *SyncSession) ApplyEnd(m ltepwire.SyncEnd) error {
 		return ErrSyncTxID
 	}
 	s.phase = PhaseEnded
+	s.endStatus = m.Status
 	return nil
 }
 

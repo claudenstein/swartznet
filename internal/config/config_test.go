@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -49,7 +50,7 @@ func TestValidateNeverTouchesIdentity(t *testing.T) {
 func TestResolveShareRoot(t *testing.T) {
 	t.Run("xdg wins", func(t *testing.T) {
 		t.Setenv("XDG_DATA_HOME", "/tmp/xdg-test")
-		if got := ResolveShareRoot(); got != "/tmp/xdg-test/swartznet" {
+		if got := ResolveShareRoot(); got != filepath.FromSlash("/tmp/xdg-test/swartznet") {
 			t.Fatalf("got %q", got)
 		}
 	})
@@ -64,6 +65,7 @@ func TestResolveShareRoot(t *testing.T) {
 	t.Run("homeless last resort", func(t *testing.T) {
 		t.Setenv("XDG_DATA_HOME", "")
 		t.Setenv("HOME", "")
+		t.Setenv("USERPROFILE", "")
 		if got := ResolveShareRoot(); got != "./swartznet-state" {
 			t.Fatalf("got %q, want ./swartznet-state", got)
 		}
@@ -120,7 +122,7 @@ func TestValidateCreatesExactlyTwo(t *testing.T) {
 	if err != nil || !st.IsDir() {
 		t.Fatalf("DataDir not created: %v", err)
 	}
-	if st.Mode().Perm()&^0o755 != 0 {
+	if runtime.GOOS != "windows" && st.Mode().Perm()&^0o755 != 0 {
 		t.Errorf("DataDir mode %v exceeds 0755", st.Mode().Perm())
 	}
 	parent, err := os.Stat(filepath.Dir(c.IndexDir))

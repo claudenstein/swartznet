@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -37,7 +38,7 @@ func TestAggregateBuildInspectFindRoundTrip(t *testing.T) {
 	// Output file must be mode 0644.
 	if fi, err := os.Stat(out); err != nil {
 		t.Fatal(err)
-	} else if fi.Mode().Perm() != 0o644 {
+	} else if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o644 {
 		t.Errorf("output mode = %o, want 644", fi.Mode().Perm())
 	}
 

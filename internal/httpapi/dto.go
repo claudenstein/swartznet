@@ -12,12 +12,13 @@ package httpapi
 // "omitted" means disabled, which is deliberately distinct from a present
 // block with zero nodes (an isolated-but-enabled node).
 type StatusResponse struct {
-	Local      LocalStatus     `json:"local"`
-	Swarm      SwarmStatus     `json:"swarm"`
-	Publisher  PublisherStatus `json:"publisher"`
-	DHT        *DHTStatus      `json:"dht,omitempty"`
-	Bloom      *BloomStatus    `json:"bloom,omitempty"`
-	Reputation *ReputationStat `json:"reputation,omitempty"`
+	Local      LocalStatus       `json:"local"`
+	Swarm      SwarmStatus       `json:"swarm"`
+	Publisher  PublisherStatus   `json:"publisher"`
+	DHT        *DHTStatus        `json:"dht,omitempty"`
+	Bloom      *BloomStatus      `json:"bloom,omitempty"`
+	Reputation *ReputationStat   `json:"reputation,omitempty"`
+	Rendezvous *RendezvousStatus `json:"rendezvous,omitempty"`
 }
 
 // LocalStatus reports Layer L (the local Bleve index).
@@ -30,6 +31,14 @@ type LocalStatus struct {
 type SwarmStatus struct {
 	KnownPeers   int `json:"known_peers"`
 	CapablePeers int `json:"capable_peers"`
+}
+
+// RendezvousStatus reports capable-peer discovery (rendezvous + sn_peers PEX).
+// Reports counts only — never the topic strings or community secrets. Omitted
+// from /status when rendezvous is not active.
+type RendezvousStatus struct {
+	Swarms     int  `json:"swarms"`      // rendezvous swarms currently joined
+	PeerGossip bool `json:"peer_gossip"` // advertising sn_peers PEX (BitPeerGossip)
 }
 
 // PublisherStatus reports Layer D publishing.
@@ -402,6 +411,25 @@ type CapabilitiesPatch struct {
 	ShareLocal  *int  `json:"share_local"`
 	FileHits    *bool `json:"file_hits"`
 	ContentHits *bool `json:"content_hits"`
+}
+
+// UnmarkedTorrent is an indexed torrent whose privacy is unknown (indexed by an
+// older version): it is found locally but never shared.
+type UnmarkedTorrent struct {
+	InfoHash  string `json:"infohash"`
+	Name      string `json:"name"`
+	SizeBytes int64  `json:"size_bytes"`
+}
+
+// UnmarkedResponse is the GET /index/unmarked document.
+type UnmarkedResponse struct {
+	Torrents []UnmarkedTorrent `json:"torrents"`
+}
+
+// PrivacyRequest is the POST /index/privacy body. Private is required.
+type PrivacyRequest struct {
+	InfoHash string `json:"infohash"`
+	Private  *bool  `json:"private"`
 }
 
 // IndexStats is the GET /index/stats document.

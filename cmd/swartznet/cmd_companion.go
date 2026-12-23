@@ -25,7 +25,7 @@ func cmdCompanion(args []string, stdout, stderr io.Writer) int {
 	rest := args[1:]
 	switch sub {
 	case "help", "-h", "--help":
-		fmt.Fprintln(stdout, "usage: swartznet companion <status|follow|unfollow|refresh> [flags]")
+		printCompanionUsage(stdout)
 		return exitOK
 	case "status":
 		return companionStatus(rest, stdout, stderr)
@@ -42,9 +42,25 @@ func cmdCompanion(args []string, stdout, stderr io.Writer) int {
 	}
 }
 
+func printCompanionUsage(w io.Writer) {
+	fmt.Fprint(w, `usage: swartznet companion <status|follow|unfollow|refresh> [flags]
+
+  status   [--api-addr <addr>] [--json]            show publisher + follow state
+  follow   <pubkey-hex> [--label <name>] [--api-addr <addr>]   follow a publisher
+  unfollow <pubkey-hex> [--api-addr <addr>]        unfollow a publisher
+  refresh  [--api-addr <addr>]                     force an immediate re-publish
+
+Each subcommand has its own help: swartznet companion follow --help
+
+Example:
+  swartznet companion status --json
+`)
+}
+
 func companionStatus(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("companion status", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	setHelp(fs, "companion status [--api-addr <addr>] [--json]", "Show the companion publisher and follow state of a running daemon.", `swartznet companion status --json`)
 	apiAddr := fs.String("api-addr", "localhost:7654", "address of the running swartznet HTTP API")
 	asJSON := fs.Bool("json", false, "emit JSON instead of text")
 	if err := fs.Parse(args); err != nil {
@@ -102,6 +118,7 @@ func companionStatus(args []string, stdout, stderr io.Writer) int {
 func companionFollow(action string, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("companion "+action, flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	setHelp(fs, "companion <follow|unfollow> <pubkey-hex> [--label <name>]", "Follow or unfollow a publisher pubkey (64 hex characters) whose companion\nindex this node mirrors. --label applies to follow only.", `swartznet companion follow 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef --label official-seed`)
 	apiAddr := fs.String("api-addr", "localhost:7654", "address of the running swartznet HTTP API")
 	label := fs.String("label", "", "optional human label for the followed publisher (follow only)")
 	// Accept the pubkey before OR after flags, and collect ALL positionals so an
@@ -133,6 +150,7 @@ func companionFollow(action string, args []string, stdout, stderr io.Writer) int
 func companionRefresh(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("companion refresh", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	setHelp(fs, "companion refresh [--api-addr <addr>]", "Force an immediate re-publish of the companion index.", `swartznet companion refresh`)
 	apiAddr := fs.String("api-addr", "localhost:7654", "address of the running swartznet HTTP API")
 	if err := fs.Parse(args); err != nil {
 		return parseErrExit(err)

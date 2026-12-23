@@ -47,8 +47,9 @@ FIXTURE_DIR="$(dirname "$0")/../fixture-swarm/content/testbed-swarm-corpus"
 fail() { echo "FAIL: $1"; exit 1; }
 pass() { echo "PASS: $1"; }
 
+# Bounded retries: the lossy profile can stall one probe; a dead node still fails.
 api_get() {
-    docker exec "$PROBER" curl -sf --max-time 10 "http://$1:7654$2" 2>/dev/null || true
+    docker exec "$PROBER" curl -sf -H "Host: localhost:7654" --max-time 10 --retry 2 --retry-all-errors "http://$1:7654$2" 2>/dev/null || true
 }
 
 progress_for() {
@@ -67,7 +68,7 @@ print('none')
 
 wait_prober_ready() {
     for i in $(seq 1 90); do
-        if docker exec "$PROBER" curl -sf --max-time 2 \
+        if docker exec "$PROBER" curl -sf -H "Host: localhost:7654" --max-time 2 \
             "http://localhost:7654/healthz" > /dev/null 2>&1; then
             return 0
         fi

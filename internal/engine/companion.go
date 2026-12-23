@@ -4,12 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/metainfo"
+	"github.com/anacrolix/torrent/storage"
 
 	"github.com/swartznet/swartznet/internal/dhtindex"
 )
@@ -122,6 +123,7 @@ func (e *Engine) DropCompanionTorrent(ih [20]byte) error {
 	h.pieceSub.Close()
 	h.fileSub.Close()
 	h.T.Drop()
+	e.deferred.unmarkPublic(metainfo.Hash(ih))
 	return nil
 }
 
@@ -137,17 +139,53 @@ func (e *Engine) addCompanionInfoHash(ih metainfo.Hash) (*Handle, error) {
 		e.mu.Unlock()
 		return nil, fmt.Errorf("engine: closed")
 	}
-	t, _ := e.client.AddTorrentInfoHash(ih)
+	// Fetch into a directory of its own: the info dict (and so the file name) is
+	// attacker-controlled, and the default storage would write it straight into
+	// DataDir, where a name such as "session.json" overwrites the node's state.
+	spec := &torrent.TorrentSpec{}
+	spec.InfoHash = ih
+	if _, known := e.handles[ih]; !known {
+		// Public: it comes from a public DHT pointer. But a hostile publisher can
+		// point at a torrent the user added as a magnet, so never relabel that one.
+		e.deferred.markPublic(ih)
+	}
+	spec.Storage = storage.NewFileOpts(storage.NewFileClientOpts{
+		ClientBaseDir:   e.companionFetchDir(ih),
+		PieceCompletion: storage.NewMapPieceCompletion(),
+	})
+	t, _, err := e.client.AddTorrentSpec(spec)
+	if err != nil {
+		if _, known := e.handles[ih]; !known {
+			e.deferred.unmarkPublic(ih)
+		}
+		e.mu.Unlock()
+		return nil, fmt.Errorf("engine: companion add: %w", err)
+	}
 	h, _ := e.registerLockedCompanion(t)
 	e.mu.Unlock()
 	return h, nil
+}
+
+// companionFetchDir is the private download directory of one fetched companion
+// torrent. It sits under the companion dir (or, without one, a dot-directory of
+// DataDir) and is keyed by infohash, so no hostile name can reach a file the
+// node or the user owns.
+func (e *Engine) companionFetchDir(ih metainfo.Hash) string {
+	switch {
+	case e.cfg.CompanionDir != "":
+		return filepath.Join(e.cfg.CompanionDir, "fetched", ih.HexString())
+	case e.cfg.DataDir != "":
+		return filepath.Join(e.cfg.DataDir, ".companion-fetch", ih.HexString())
+	default:
+		return filepath.Join(os.TempDir(), "swartznet-companion-fetch", ih.HexString())
+	}
 }
 
 // unsafeCompanionName rejects a filename that could escape DataDir or is
 // otherwise unusable. Backslash is included so a Windows-authored manifest
 // cannot smuggle a separator.
 func unsafeCompanionName(name string) bool {
-	return name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`)
+	return name == "" || name == "." || name == ".." || strings.HasPrefix(name, ".") || strings.ContainsAny(name, `/\`)
 }
 
 // validateCompanionInfo enforces the fail-closed bounds on an untrusted
@@ -164,8 +202,14 @@ func validateCompanionInfo(info *metainfo.Info) error {
 	if info.TotalLength() > maxCompanionBytes {
 		return fmt.Errorf("engine: companion torrent declares %d bytes, exceeds cap %d", info.TotalLength(), maxCompanionBytes)
 	}
-	if unsafeCompanionName(info.Name) {
-		return fmt.Errorf("engine: companion torrent has unsafe name %q", info.Name)
+	// BestName, NOT Name: anacrolix stores the file under BestName() (which
+	// prefers name.utf-8), so validating/returning the raw Name would let a
+	// crafted companion whose name.utf-8 differs from name pass the checks yet
+	// be written to a different filename than the one returned — ResolveTree's
+	// os.ReadFile would then fail. Use BestName so validation and the returned
+	// path agree with where the library actually puts the bytes.
+	if unsafeCompanionName(info.BestName()) {
+		return fmt.Errorf("engine: companion torrent has unsafe name %q", info.BestName())
 	}
 	return nil
 }
@@ -258,20 +302,28 @@ func (e *Engine) FetchCompanionTorrent(ctx context.Context, infohash [20]byte) (
 	// torrent, that torrent's own download path governs its file priorities; never
 	// override them here (a followed publisher must not force a full download of a
 	// real torrent by naming its infohash in a pointer).
-	if h.companion {
+	if h.isCompanion() {
 		h.T.DownloadAll()
 	}
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
-	target := h.T.Files()[0]
-	for target.BytesCompleted() < target.Length() {
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-e.bgCtx.Done():
-			return "", errors.New("engine: closed")
-		case <-ticker.C:
-		}
+	// Complete, not "all bytes are in": only then is the data verified.
+	select {
+	case <-h.T.Complete().On():
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-e.bgCtx.Done():
+		return "", errors.New("engine: closed")
 	}
-	return filepath.Join(e.cfg.DataDir, info.Name), nil
+	// BestName matches the filename anacrolix's default path maker joins under
+	// the fetch directory (see validateCompanionInfo), so the returned path is exactly
+	// where the single file was written.
+	//
+	// A handle that already existed as an ordinary torrent keeps the storage it
+	// was added with (DataDir), not the fetch directory.
+	dir := e.companionFetchDir(h.T.InfoHash())
+	if !h.isCompanion() {
+		dir = e.cfg.DataDir
+	}
+	final := filepath.Join(dir, info.BestName())
+	e.settleFile(h, final, info.TotalLength())
+	return final, nil
 }

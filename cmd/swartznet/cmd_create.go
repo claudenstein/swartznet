@@ -19,6 +19,7 @@ import (
 func cmdCreate(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("create", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	setHelp(fs, "create <file-or-folder> -o <output.torrent>", "Create a .torrent from a file or folder. --sign adds a publisher signature\n(the infohash is unchanged); --seed then seeds the content in place.", `swartznet create ./photos -o photos.torrent --comment "holiday photos"`)
 	out := fs.String("o", "", "output .torrent path (required)")
 	name := fs.String("name", "", "override the info.name field (default: basename of root)")
 	pieceKiB := fs.Int64("piece-kib", 0, "piece length in KiB (0 = auto)")

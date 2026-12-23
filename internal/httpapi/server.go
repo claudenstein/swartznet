@@ -54,6 +54,10 @@ type Options struct {
 	// IndexStats reports Bleve index statistics. Nil ⇒ GET /index/stats
 	// answers 503 (the index IS the endpoint's whole purpose).
 	IndexStats func() (IndexStats, error)
+	// UnmarkedTorrents and SetIndexPrivacy settle documents of unknown privacy. Nil
+	// ⇒ 503. SetIndexPrivacy returns ErrNotIndexed or ErrPrivateTorrent.
+	UnmarkedTorrents func() ([]UnmarkedTorrent, error)
+	SetIndexPrivacy  func(infoHash string, private bool) error
 	// LocalDocCount reports the index document count for /status; nil ⇒
 	// local.indexed=false.
 	LocalDocCount func() (uint64, error)
@@ -78,6 +82,9 @@ type Options struct {
 	// SwarmStatus reports (known, capable) sn_search peer counts for /status;
 	// nil ⇒ the swarm block stays zero.
 	SwarmStatus func() (known, capable int)
+	// RendezvousStatus reports (joined rendezvous swarms, advertising PEX) for
+	// /status; nil ⇒ the rendezvous block is omitted.
+	RendezvousStatus func() (swarms int, gossip bool)
 	// PublisherStatus reports the Layer-D publisher state for GET /publish and
 	// the /status publisher block; nil ⇒ empty publisher state (the PubKey
 	// still renders from PublisherPubKey when an identity is loaded).
@@ -144,7 +151,7 @@ func (s *Server) Start() error {
 
 	mux := http.NewServeMux()
 	s.routes(mux)
-	srv := newHTTPServer(withMaxBodyBytes(withCSRFGuard(mux), maxRequestBody))
+	srv := newHTTPServer(withSecurityHeaders(withMaxBodyBytes(withCSRFGuard(mux), maxRequestBody)))
 	s.listener = ln
 	s.httpServer = srv
 
@@ -160,13 +167,17 @@ func (s *Server) Start() error {
 	return nil
 }
 
+// serverWriteTimeout is the server-wide response deadline; handlers that may
+// run longer extend it, never shorten it.
+const serverWriteTimeout = 30 * time.Second
+
 // newHTTPServer applies the hardening knobs shared by every Start.
 func newHTTPServer(h http.Handler) *http.Server {
 	return &http.Server{
 		Handler:           h,
 		ReadHeaderTimeout: 2 * time.Second,
 		ReadTimeout:       5 * time.Second,
-		WriteTimeout:      30 * time.Second,
+		WriteTimeout:      serverWriteTimeout,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    1 << 18,
 	}
@@ -248,6 +259,10 @@ func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	if s.opts.SwarmStatus != nil {
 		known, capable := s.opts.SwarmStatus()
 		out.Swarm = SwarmStatus{KnownPeers: known, CapablePeers: capable}
+	}
+	if s.opts.RendezvousStatus != nil {
+		swarms, gossip := s.opts.RendezvousStatus()
+		out.Rendezvous = &RendezvousStatus{Swarms: swarms, PeerGossip: gossip}
 	}
 	if s.opts.PublisherStatus != nil {
 		ps := s.opts.PublisherStatus()

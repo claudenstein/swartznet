@@ -20,7 +20,7 @@
 #   s4     — home-DSL profile (20ms+5ms jitter, 25Mbit)
 #   s5     — end-to-end piece transfer (no netem, real fixture content)
 #   s6     — 6-node swarm piece transfer at scale (2 seeds + 4 leeches,
-#            uses docker-compose.swarm.yml, separate ports 17664-17669)
+#            uses docker-compose.swarm.yml, separate ports 27664-27669)
 #   s7     — Layer-S sn_search fan-out across the 6-node swarm
 #   s8     — 6-node swarm under lossy netem (5% loss + 150ms RTT),
 #            convergence budget 300s
@@ -61,12 +61,15 @@
 #     absent or if the source is newer — calls scripts/build-release.sh testbed).
 #
 # Ports used (must be free on localhost):
-#   17654  seed-1 HTTP API
-#   17655  seed-2 HTTP API
-#   17656  leech-1 HTTP API
+#   27654  seed-1 HTTP API
+#   27655  seed-2 HTTP API
+#   27656  leech-1 HTTP API
 # Terminate any existing process on those ports before running.
 
 set -euo pipefail
+# A signal must go through the EXIT trap too, or the containers stay up.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TESTBED_DIR="$REPO_ROOT/testbed"
@@ -76,7 +79,7 @@ COMPOSE_FILE="$TESTBED_DIR/docker-compose.yml"
 COMPOSE_SWARM_FILE="$TESTBED_DIR/docker-compose.swarm.yml"
 COMPOSE_DHT_FILE="$TESTBED_DIR/docker-compose.dht.yml"
 BINARY="$REPO_ROOT/dist/swartznet-testbed-linux-amd64"
-GO="${GO:-/usr/local/go/bin/go}"
+. "$(dirname "${BASH_SOURCE[0]}")/go-env.sh"
 
 # ── Helper utilities ──────────────────────────────────────────────────────────
 
@@ -142,9 +145,9 @@ if [[ ! -f "$BINARY" ]]; then
     BUILD_NEEDED=1
 else
     # Rebuild if any Go source is newer than the binary.
-    # find returns 0 even on no matches; we pipe to read to capture output.
-    NEWER=$( find "$REPO_ROOT/cmd/swartznet" "$REPO_ROOT/internal" \
-                  -name "*.go" -newer "$BINARY" 2>/dev/null | head -1 )
+    # -quit, not "| head -1": with pipefail, find dying of SIGPIPE ends the script.
+    NEWER=$( find "$REPO_ROOT/cmd/swartznet" "$REPO_ROOT/internal" "$REPO_ROOT/contracts" \
+                  "$REPO_ROOT/go.mod" -type f -newer "$BINARY" -print -quit )
     if [[ -n "$NEWER" ]]; then
         log "Source newer than binary ($NEWER); rebuilding."
         BUILD_NEEDED=1
@@ -258,6 +261,10 @@ run_scenario() {
     local compose_file
     compose_file=$(scenario_compose_file "$sc")
     [[ -f "$compose_file" ]] || fail "Compose file not found for $sc: $compose_file"
+    # One compose project per stack: the three stacks use different names, subnets
+    # and ports, so separate driver runs (e.g. s1, s6 and s12) can overlap.
+    COMPOSE_PROJECT_NAME="sn-$(basename "$compose_file" .yml | tr '.' '-')"
+    export COMPOSE_PROJECT_NAME
 
     local script_glob="$SCENARIOS_DIR/${sc}-*.sh"
     local script
@@ -322,6 +329,14 @@ run_scenario() {
         for c in "${CONTAINERS[@]}"; do
             local st
             st=$(docker inspect --format='{{.State.Status}}' "$c" 2>/dev/null || echo "missing")
+            if [[ "$st" == "exited" || "$st" == "dead" ]]; then
+                # It will not come back (no restart policy): say why, now.
+                log "Container $c is $st. Its last output:"
+                docker logs --tail 15 "$c" 2>&1 | tee -a "$logfile" || true
+                all_running=0
+                deadline=0
+                break
+            fi
             if [[ "$st" != "running" ]]; then
                 all_running=0
                 break

@@ -8,16 +8,16 @@
 # off-by-default work (ship default stays LayerDMode=legacy). Cumulative with
 # dod-slice0..11.
 set -u
-ROOT=/home/kartofel/Claude/swartznet
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$ROOT/dist/swartznet"
-GO=/usr/local/go/bin/go
+. "$(dirname "${BASH_SOURCE[0]}")/go-env.sh"
 WORK=$(mktemp -d)
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "ok   - $1"; }
 fail() { FAIL=$((FAIL+1)); echo "FAIL - $1"; }
-trap 'rm -rf "$WORK"' EXIT INT TERM
+trap 'rm -rf "$WORK"' EXIT; trap 'exit 130' INT TERM
 cd "$ROOT"
-run_go() { if $GO test -race "$2" -run "$3" -count=1 >"$WORK/$1.log" 2>&1; then ok "$4"; else fail "$4 — $(tail -4 "$WORK/$1.log")"; fi; }
+. "$ROOT/scripts/dod-lib.sh"
 
 # ======================================================================
 # Part 1 — frozen byte contracts (golden vectors, -race)

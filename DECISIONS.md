@@ -289,7 +289,7 @@ Each maps a SPEC §7 question to the default the architecture adopts. Full conte
 | T3-1 | **Uniform positional/flag ordering.** `create`, `files`, `confirm`, `flag` (like the earlier `companion follow` fix) now accept their positional argument(s) before OR after their flags, via a shared `parseFlagsAllowingLeadingPositionals` that pops the leading run of non-flag args, parses the rest, and concatenates all positionals. Before the fix `swartznet files <ih> --api-addr X` silently used the default API address (or errored), and `create`'s own printed usage `create <dir> -o out` did not run — the error message told the user to do something that failed | Go's stdlib `flag` stops at the first positional; a CLI whose usage strings and natural ordering fail is a discoverability defect (composes with the CLI-help rule: examples/usage must run as written) |
 | T3-2 | **`search <query>` works whether or not a daemon is running.** A plain local search opens the Bleve index directly; if that index is locked (a daemon holds the single-writer lock — the *common* case), it now transparently falls back to a LOCAL-only search routed through that daemon, instead of failing with "index locked, use `--swarm`" (which also changes the semantics by querying peers) | The most natural search invocation must not fail in the normal running-daemon state; the fallback keeps standalone (no-daemon) search unchanged |
 | T3-3 | **Subsystem-not-wired is 503, uniformly.** Companion `follow`/`unfollow`/`refresh` returned 500 (refresh: 429) when the relevant leg was absent (e.g. `--no-dht` leaves no subscriber) — indistinguishable from a real failure. An `httpapi.ErrCompanionUnavailable` sentinel (wrapped by the daemon adapter) now maps those to **503**, matching confirm/flag/aggregate/index-stats and the web client's disable-vs-error contract (§5.9); a genuine failure still returns 500, a throttle still 429 | A client must be able to tell "feature off on this node" (disable the control) from "the operation failed" (surface an error); one status-code convention across every subsystem |
-| T3-8 | **Sync-session initiator/responder txid collision — DEFERRED, documented.** The `sn_search` sync registry keys sessions by `(peerAddr, txid)`. The local node's initiator txids (it chooses them) and its responder txids (the remote chooses them, echoed) are independent spaces that can collide on one peer; a single txid on an inbound data/end frame is then ambiguous between our initiator and our responder session for that peer. A correct fix needs a **direction/role bit in every sync frame** (a wire-format change to the `docs/06` `sn_search` BEP draft) so dispatch can route unambiguously — and it must land WITH the initiator wiring, not ahead of it. `StartSync` (the only `RoleInitiator` producer) is implemented in `sync_start.go` but **not daemon-wired**, so the collision is unreachable in production today; the registry already stops the incumbent on a same-txid re-register (no goroutine leak). Deferred to the slice that wires `StartSync` + deliberately revises the wire protocol | Fixing a not-yet-reachable path by speculatively changing the load-bearing wire format risks a mainline-compat regression for zero present benefit; the honest call is document-and-defer with the fix sketch, keeping the leak-safe mitigation |
+| T3-8 | **Sync-session initiator/responder txid collision — RESOLVED 2026-12-23 with random txids (see "Record-sync initiator"); the text below is the original deferral.** The `sn_search` sync registry keys sessions by `(peerAddr, txid)`. The local node's initiator txids (it chooses them) and its responder txids (the remote chooses them, echoed) are independent spaces that can collide on one peer; a single txid on an inbound data/end frame is then ambiguous between our initiator and our responder session for that peer. A correct fix needs a **direction/role bit in every sync frame** (a wire-format change to the `docs/06` `sn_search` BEP draft) so dispatch can route unambiguously — and it must land WITH the initiator wiring, not ahead of it. `StartSync` (the only `RoleInitiator` producer) is implemented in `sync_start.go` but **not daemon-wired**, so the collision is unreachable in production today; the registry already stops the incumbent on a same-txid re-register (no goroutine leak). Deferred to the slice that wires `StartSync` + deliberately revises the wire protocol | Fixing a not-yet-reachable path by speculatively changing the load-bearing wire format risks a mainline-compat regression for zero present benefit; the honest call is document-and-defer with the fix sketch, keeping the leak-safe mitigation |
 
 ## Log
 
@@ -323,3 +323,158 @@ Each maps a SPEC §7 question to the default the architecture adopts. Full conte
 - **2026-07-19** — **Slice 7 built.** Layer S: the sn_search BEP-10 (LTEP) peer-wire extension — the first WIRE slice, with mainline compatibility as the hard constraint. `contracts/ltepwire` gains the query/result/reject/peer_announce codec (golden vectors); `internal/swarmsearch` (Handler, PeerToken-gated transport seam, banman, token-bucket, anti-spoof query fan-out) never imports Bleve or the torrent package; the engine wires it through the 4 anacrolix LTEP callbacks with off-read-loop dual-256-semaphore dispatch; `searchmux`/`httpapi`/`daemon` add the swarm fan-in (§5.9 inline error); `wirecompat` gains a raw-socket `MiniPeer` + the vanilla-silence and real-wire-query scenarios. Behavioral extraction by a 6-agent workflow (52KB ledger in `docs/rebuild/slice7-layers-ledger.md`). The 4-lens review (13 agents) found **3 confirmed defects** — a bit-9 over-advertisement ban-trap (re-gated off, S7-7), an asked-set flood/false-ban vector (per-peer consume + grace window, S7-8), and a non-UTF-8 name-truncation empties bug (S7-9) — all fixed + pinned. THE mainline-compat gate is green: a vanilla peer receives ZERO sn_search frames over real loopback while a capable peer gets the peer_announce; a MiniPeer queries the engine over the real wire and gets indexed hits. 11/11 Slice-7 + 158 cumulative binary DoD checks; `go test -race` clean (0 data races across 20 packages incl. the wire scenarios). Slice decisions S7-1…S7-9 above.
 - **2026-07-19** — **Slice 6 built.** Capability mask: the single producer `contracts/ltepwire.Announced(Sharing, RuntimeFacts)` (frozen bit constants + golden vectors) plus the type split (operator `Sharing` bits 0–3 vs daemon `RuntimeFacts` bits 4–9), wired through `Engine.ServicesMask()`, the httpapi `ServicesReporter`/`Capabilities` collaborators (`GET`/`PATCH`/`POST /capabilities`, `PATCH` mutates only `Sharing`), and the live `/aggregate` + `/capabilities` `services` readout. Closes two §6 defects fully (static-`0x2ED`; "save sharing" clobbering Publisher — now structurally impossible) and the producer half of the third (downgrades honored; the wire half is Slice 7). Behavioral extraction by a 6-agent workflow (ledger in `docs/rebuild/slice6-capability-ledger.md`); a 4-lens adversarial review (recomputing every hex by hand) returned **0 findings**. 17/17 Slice-6 + 130 cumulative binary DoD checks; race-clean (0 data races across 19 packages). Slice decisions S6-1…S6-8 above.
 - **2026-07-18** — **Slice 5 built.** Spam-resistance: leaf packages `internal/reputation` (frozen FNV-64a Bloom v1 + golden vector, Bayesian reputation, source-attribution LRU), `internal/trust` (publisher allowlist), `internal/admission` (deny-by-default) built by a leaf workflow, then wired — engine `loadSpamResistance`/`Checkpoint`/`ConfirmHit`/`FlagHit`, the **one shared** `daemon.Confirm`/`daemon.Flag` path, httpapi `POST /confirm`·`/flag`·`GET /aggregate` + `/status` Bloom/reputation blocks, CLI `trust`/`confirm`/`flag`. Driving the real binary caught an offline `trust add` clean-install dir bug; the 4-lens review (10 agents, 6 raw → 3 confirmed after adversarial verify) caught a **HIGH** concurrent-checkpoint `.tmp` corruption race (→ unique `os.CreateTemp` + `ckptMu` + `Close` joins the checkpoint goroutine), a **MED** corrupt-`trust.json` fail-OPEN that could silently demote trusted publishers (→ fail-CLOSED `trust-unavailable`), and a **LOW** `--help` gap — all fixed and pinned. 22/22 Slice-5 + 130 cumulative binary DoD checks; race-clean (0 data races across 18 packages). Slice decisions S5-1…S5-9 above.
+
+## Capable-peer discovery: rendezvous swarm + sn_peers PEX (2026-07-20)
+
+- **2026-07-20** — **New feature pair: rendezvous (mainline-DHT capable-peer discovery) + `sn_peers` PEX.** The
+  problem: today SwartzNet finds `sn_search`-capable peers ONLY opportunistically (you happen to share a content
+  torrent, then the LTEP handshake reveals capability), so the search overlay is sparse and has no cold-start path
+  between two users who share no torrent. Two complementary, strictly mainline-compatible mechanisms — no new
+  reserved bit, DHT verb, or UDP port:
+
+  - **Rendezvous (the substrate).** All participating nodes `announce_peer`/`get_peers` a set of well-known
+    **rendezvous infohashes** on the ordinary mainline DHT. To a vanilla node this is just another torrent swarm
+    (pure BEP-5). Implemented by adding each rendezvous infohash as a bare metadata-less torrent via
+    `client.AddTorrentInfoHash` (engine `AddInfoHash` already exists): anacrolix auto-announces, finds peers, and
+    connects them within the swarm; the BT+LTEP handshake then flows through the EXISTING
+    `PeerConnAdded → NotePeerAdded → OnRemoteHandshake` pipeline and negotiates `sn_search`. Rendezvous torrents are
+    marked special: no autoindex, data download disallowed (never fetch content/metadata we'd act on), and hidden
+    from the normal Downloads snapshot.
+
+  - **`sn_peers` PEX (the densifier).** LTEP msg_type **9** exchanged only between peers that advertise the new
+    **BitPeerGossip service bit (bit 10, 0x400)** — a vanilla peer never sees it. Carries compact BEP-11-style peer
+    addresses (6B v4 / 18B v6, capped). Once you've met ONE capable peer, they tell you about others; the overlay
+    self-densifies. **KEY COUPLING:** a PEX address has nowhere to *connect* on its own — BitTorrent connections are
+    per-torrent — so received addresses are dialed **within the rendezvous swarm** (`Torrent.AddPeers` on the
+    rendezvous torrents). Rendezvous therefore is a hard prerequisite for PEX; build order is rendezvous first.
+
+  - **Consent / anti-leak.** Only peers that themselves advertise BitPeerGossip are gossiped onward (advertising the
+    bit = "I speak PEX and consent to being shared"). Received addresses are deduped and rate-limited; the anti-zombie
+    `NotePeerAdded`-before-any-announce discipline (see the swarmsearch connect() fix) is preserved.
+
+  - **Rendezvous infohash derivation** (`internal/rendezvous`, deterministic, versioned salt): global =
+    `SHA1("swartznet:rv:1:global")`; per-topic = `SHA1("swartznet:rv:1:t:" + normalize(topic))`; private community =
+    `HMAC-SHA1(secret, "swartznet:rv:1")` (a shared secret → a swarm only the group can compute, so membership is not
+    publicly enumerable). Topics are **explicit opt-in config**, NEVER auto-derived from the local index (that would
+    leak your library's topics to a public swarm).
+
+  - **Privacy tradeoff (decided).** Any public rendezvous makes SwartzNet *membership* enumerable (anyone can
+    `get_peers` the well-known infohash) — a sharper exposure than "your IP is in a content swarm", consistent with the
+    whitepaper's not-anonymity non-goal. Decision: the **global** rendezvous defaults ON with a one-flag opt-out
+    (`--no-rendezvous`), because a discovery feature that's off by default discovers nothing and peer-IP visibility is
+    already the BitTorrent baseline; the privacy-conscious use topic/community mode or opt out. Documented prominently
+    in `--help` + `docs/08` + the two BEP drafts, and logged at startup.
+
+  - **Specs:** `docs/12-rendezvous-draft.md` (mainline-DHT rendezvous) and `docs/13-bep-sn_peers-draft.md` (the PEX
+    LTEP message). Wire-compat matrix in `docs/05` §8 updated. Deterministic control owns the rendezvous set (config →
+    reconcile loop), per the production-architecture rules.
+
+- **2026-07-20** — **Adversarial review of rendezvous + sn_peers PEX: 3 confirmed findings fixed.** A 5-dimension
+  adversarial-review workflow (mainline-compat / privacy / SSRF-poisoning / concurrency / correctness, each finding
+  independently verified) raised 6, confirmed 3, all fixed with regression tests:
+  - **(MED) Cross-swarm PEX leaked the private community infohash.** `AddRendezvousPeers` fanned gossip-learned
+    addresses into EVERY joined swarm, including private community swarms. Since `DisallowDataDownload` does not stop
+    the outbound dial/handshake and anacrolix's default MSE policy falls back to a PLAINTEXT handshake, an attacker on
+    the (default-on) global swarm could gossip its own listener, get the victim to dial it under the community
+    infohash `H_c`, and read `H_c` from the cleartext handshake — then `get_peers(H_c)` to enumerate the community
+    WITHOUT the secret, defeating the "membership not publicly enumerable" guarantee. Fix: tag community rendezvous
+    handles (`Handle.rvCommunity`, threaded `AddRendezvous(hash, community)` ← `Manager.DesiredSwarms` ← config) and
+    have `AddRendezvousPeers` introduce PEX peers ONLY to public global/topic swarms. Community swarms are DHT-only
+    (every member already holds the secret). Regression: `TestAddRendezvousPeersSkipsCommunity`.
+  - **(LOW) Community infohash logged in full on join/leave failure** (`manager.go`) — `H_c` is itself the
+    enumeration capability. Fix: log a non-reversible 8-hex-char `shortHash` for all rendezvous swarms.
+  - **(LOW) One-shot gossip latch starved early peers** — the first peer to connect got an empty introduction and
+    `gossipedTo` latched forever, so it never learned later arrivals. Fix: dropped the latch; when a peer NEWLY
+    advertises BitPeerGossip, re-broadcast the peer list to EVERY capable peer (`gossipToAllLocked`), so early peers
+    learn late ones. Regression: `TestGossipRebroadcastsToEarlyPeers`.
+
+## 2026-12-23 Wire review hardening (swarmsearch)
+
+- Ban keying stays ip:port (keying by IP would ban every honest peer behind a NAT/CGNAT; multi-node tests share 127.0.0.1). The leak is fixed by sweeping expired bans and capping the table at 8192. The per-IP limit applies only to sync_begin. Disconnect-on-ban needs engine support.
+- Total semantics: Total is the number of hits the responder actually reports. Receivers accept Total>0 with empty hits, because v0.9.x responders emit it.
+- Rate limits are sized from our own send rates (peer_announce burst 4, +1/15 s; sn_peers burst 10, +1/2 s; gossip re-broadcast once per connection). Review addition: our sender paces sn_peers per recipient at burst 8, 1 per 2 s and defers the excess, so an honest burst of peer joins stays under the receiver's limit. Excess peer_announce frames are charged ScoreRateLimited; excess sn_peers frames are only dropped, because released v0.9.x nodes do not pace them.
+- Not-yet-announced peers: sn_peers and sync frames before peer_announce are dropped uncharged, because frames are dispatched one goroutine each and order is not preserved.
+- RecordCache has two classes: Add = local, AddForeign = from a peer. Foreign records are evicted first, never displace local ones, and are quota'd per publisher (default cap/10). Ingest accepts T in [now-30d, now+1d]. VerifyPoW enforcement and persistence are not done.
+- (Done 2026-12-23, see "Signed endorsements".) Prerequisite of Slice 12: the admission endorser identity is unauthenticated and the endorsements/observed maps are unbounded. Do not wire SetEndorsementSink, nor SetIndexerSink into admission, until the pk is authenticated and the maps are capped. (SetIndexerSink IS wired to the Layer-D lookup, see "Announced publishers" below.)
+- RIBLT capacity: the contracts/riblt mapping is frozen. Practical ceiling is about 600-900 differing records in 2000 symbols; SyncSession.Partial() reports an incomplete result.
+
+## 2026-12-23 Engine, index and CLI review hardening
+
+- **Selection and gate are separate.** The user's per-file priorities live on the
+  handle and in the session. Pause and queue only gate them, so anacrolix priorities
+  are zero while gated and `TorrentFiles` keeps reporting the selection.
+- **Private marker fails closed.** Index documents without it (written by older
+  versions and not in the session) are withheld from peers and companion exports
+  until re-imported. Its values are non-words and stay out of `_all`, so they never
+  match a query. No schema version bump.
+- **An explicit `--index-dir` never goes to the daemon.** Without it, `search` asks a
+  healthy daemon first to avoid the lock wait.
+- **A snapshot is dropped only after its successor's pointer is out**, for both the
+  companion index and the Aggregate tree, each with its own file on disk.
+
+## 2026-12-23 Sharing level 1 and sync slot fairness
+
+- **`ShareLocal` 1 means "torrents I am connected to THIS peer for"**, keyed by the
+  live connections at the peer's `ip:port`. The spec allows a wider reading (any
+  torrent we are active in), but both UIs promise "in common", so the narrower one is
+  used. Peer IDs are not used to join connections: they are not authenticated.
+- **The restriction runs inside the index query**, not on the results, so the limit
+  and the total are right. "Restricted to nothing" is a separate flag from
+  "unrestricted".
+- **Sync slots: fair eviction, not a lower per-host cap.** A fixed cap would only
+  change how many hosts are needed. A newcomer takes the oldest slot of the host
+  holding the most, only if that host holds at least two more. Sessions we opened
+  count toward the 16 but are never evicted. Users behind one NAT count as one host.
+  Sixteen distinct hosts can still fill the slots, about 10 minutes per session.
+
+## 2026-12-23 Announced publishers feed the Layer-D lookup
+
+- **The rebuild had lost this wiring**: nothing called `SetIndexerSink` (nor
+  `StartSync`), so a DHT search only asked the node's own key. The legacy client had it
+  and docs/05 §8.4 describes it.
+- **No authentication is needed for the lookup.** A peer can announce any key, but
+  what we fetch is signed by that key. The abuse left is filling the set: capped at 128
+  announced keys, 8 per host (IPv6 /64), oldest first; keys added by the operator are exempt.
+- **Not persisted**: the set is rebuilt from the peers met in each session.
+
+## 2026-12-23 Record-sync initiator
+
+- **Only in the opt-in Aggregate modes** (`composite`, `aggregatePPMI`), as
+  ARCHITECTURE says. The default legacy node answers syncs but opens none.
+- **Bounds:** one session at a time, 5 minutes between syncs with one host, 1 minute
+  per session. The host's cooldown starts before the attempt, so a failing peer is not
+  retried in a loop. Turns alternate between hosts that completed a sync before and any
+  host, so fresh hosts that never answer cannot starve honest ones.
+- **Large differences:** when a sync ends partial, the next one with that host asks for a
+  shorter window (all, 7 days, 1 day, 1 hour) and widens again once it converges.
+- **T3-8 (txid collision) is solved without a wire change.** The ids of sessions we open are
+  random 32-bit numbers instead of a counter, so the two sides practically never pick the same.
+- **Endorser authentication** was open here; see the next section.
+
+## 2026-12-23 Signed endorsements, sync volume, magnets, open files
+
+- **Endorsements are a signed statement in `peer_announce`** (`endorsed_at`,
+  `endorsed_sig`; additive, old peers ignore them). A statement replaces the previous one
+  of that key, so withdrawal works and replays do not. Kept: 1024 endorsers, 10 keys each.
+- **No anchor keys ship.** Which keys the whole project should trust is the owner's
+  decision. Meanwhile the operator's `seeds.json` and trust list are the trust root.
+- **Sending is opt-in** (`--endorse-trusted`): the list tells everybody whom you trust.
+- **Sync volume, 10 MiB/hour/host**, counts both directions and is never charged as
+  misbehaviour, because the peer cannot know our count. A sync cut by it is partial.
+- **Magnets offer `sn_search` only after the metadata.** Not offering it at all until the
+  next connection would have cut search with the peers of every magnet, hence the redial.
+  Limit: a peer behind NAT that dialed us cannot be redialed; it gets the extension on its
+  next connection.
+- **Unmarked index documents need a decision by the user.** Nothing in the old document says
+  whether the torrent was private, so there is no bulk "mark all public".
+- **anacrolix file storage runs in `classic` mode**, not mmap (`internal/classicio`): mmap
+  never closes a file. `TORRENT_STORAGE_DEFAULT_FILE_IO=mmap` restores it.
+- **Connections between two complete peers are kept if the peer speaks `sn_search`**
+  (`internal/engine/mutual.go`); all others are closed within 10 s, which the library did
+  at once. Found by testbed s7: reconnecting after a magnet's metadata often lands when
+  both sides are already complete, and the library's rule then left them with nobody to ask.
+- **Two nodes with the same magnet** recognise each other by the client name in the
+  extended handshake (the library puts the module path there; it is not hidden, not even
+  on private torrents, like any client's name).
+- **Shared addresses share the sync allowance.** A per-connection allowance would be
+  renewed by reconnecting.

@@ -2,6 +2,7 @@ package gui
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -106,6 +107,15 @@ func (dl *downloadsTab) showCreateDialog() {
 			dl.showErr(fmt.Errorf("both a source file/folder and an output .torrent path are required"))
 			return
 		}
+		// Cheap pre-flight: fail fast on a missing output directory BEFORE hashing
+		// the (possibly large) content, so a typo'd output path doesn't waste a
+		// long hash — parity with the HTTP create path (daemon.createTorrent).
+		if dir := filepath.Dir(out); dir != "" && dir != "." {
+			if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+				dl.showErr(fmt.Errorf("output directory does not exist: %s", dir))
+				return
+			}
+		}
 		opts := engine.CreateTorrentOptions{
 			Root:      root,
 			Trackers:  splitList(trackers.Text),
@@ -156,7 +166,9 @@ func (dl *downloadsTab) showCreateDialog() {
 // (its cleaned value plus ".torrent"), or "" for an empty source. Trailing path
 // separators are trimmed so a folder like "/a/b/" maps to "/a/b.torrent".
 func deriveTorrentPath(source string) string {
-	src := strings.TrimRight(strings.TrimSpace(source), string(filepath.Separator))
+	src := strings.TrimRightFunc(strings.TrimSpace(source), func(r rune) bool {
+		return r < 0x80 && os.IsPathSeparator(uint8(r)) // Windows also accepts "/"
+	})
 	if src == "" {
 		return ""
 	}

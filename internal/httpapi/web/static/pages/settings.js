@@ -65,7 +65,7 @@ export function render(container) {
 
   function sharingSection() {
     const share = el('select', { id: 'share' });
-    [['0', "Off — don't answer"], ['1', 'In-swarm peers only'], ['2', 'Full local index']].forEach(([v, t]) =>
+    [['0', "Nothing"], ['1', 'Only torrents in common'], ['2', 'Everything in my index']].forEach(([v, t]) =>
       share.appendChild(el('option', { value: v, selected: String(caps.share_local) === v }, [t])));
     return section('Sharing (sn_search capabilities)', el('div', {}, [
       el('div', { class: 'field' }, [el('label', {}, ['Answer local-index queries']), share]),

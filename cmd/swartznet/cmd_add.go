@@ -29,6 +29,7 @@ func cmdAdd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 func addWithContext(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("add", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	setHelp(fs, "add <magnet | path.torrent | infohash | ->", "Add a torrent and run the node until Ctrl-C. This command IS the daemon: it\nstarts the engine, the search index and the HTTP API/web UI.", `swartznet add --port 0 "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"`)
 	dataDir := fs.String("data-dir", "", "data directory for downloaded content")
 	indexDir := fs.String("index-dir", "", "search index directory (default: XDG data dir)")
 	port := fs.Int("port", -1, "listen port (0 = OS-assigned)")
@@ -36,20 +37,28 @@ func addWithContext(ctx context.Context, args []string, stdin io.Reader, stdout,
 	identityPath := fs.String("identity", "", "path to the ed25519 identity.key file (load-only unless it is the default path, which is auto-created)")
 	noDHT := fs.Bool("no-dht", false, "disable the mainline DHT entirely")
 	noDHTPublish := fs.Bool("no-dht-publish", false, "stay on the DHT but suppress Layer-D (BEP-44) keyword publishing under your identity")
+	layerDMode := fs.String("layer-d-mode", "legacy", "DHT keyword publishing: legacy, composite (legacy + signed Aggregate index) or aggregatePPMI (Aggregate only; experimental)")
+	endorseTrusted := fs.Bool("endorse-trusted", false, "tell other nodes, signed with your identity, that you vouch for the first ten publishers in your trust list (reveals whom you trust)")
 	leechOnly := fs.Bool("leech-only", false, "disable uploading (debug)")
 	noIndex := fs.Bool("no-index", false, "don't index downloaded content at all")
 	var dhtBootstrap stringSliceFlag
 	fs.Var(&dhtBootstrap, "dht-bootstrap", "host:port of a DHT node to bootstrap against (repeat for multiple; empty uses anacrolix defaults)")
+	noRendezvous := fs.Bool("no-rendezvous", false, "don't join the public global rendezvous swarm (which lets sn_search peers find each other on the mainline DHT, but makes this node's membership publicly enumerable)")
+	var rvTopics stringSliceFlag
+	fs.Var(&rvTopics, "rendezvous-topic", "join a per-topic rendezvous swarm so peers into the same content meet (repeat for multiple)")
+	var rvCommunities stringSliceFlag
+	fs.Var(&rvCommunities, "rendezvous-community", "join a PRIVATE rendezvous swarm derived from a shared secret, so only secret-holders meet (repeat for multiple; the secret is never sent on the wire)")
 	dhtInsecure := fs.Bool("dht-insecure", false, "disable BEP-42 node-ID security (TESTING ONLY; needed for private DHTs)")
 	regtest := fs.Bool("regtest", false, "accelerated companion/Layer-D publisher timings (TESTING ONLY — never run against mainnet)")
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseFlagsAllowingLeadingPositionals(fs, args)
+	if err != nil {
 		return parseErrExit(err)
 	}
-	if fs.NArg() != 1 {
+	if len(pos) != 1 {
 		fmt.Fprintln(stderr, "usage: swartznet add <magnet | path.torrent | infohash | ->")
 		return exitUsage
 	}
-	target := fs.Arg(0)
+	target := pos[0]
 
 	if *dhtInsecure && !config.UnsafeAuthorized(false) {
 		fmt.Fprintln(stderr, "swartznet: --dht-insecure disables BEP-42 node-ID security and is testing-only (set SWARTZNET_UNSAFE=1 to enable)")
@@ -75,8 +84,13 @@ func addWithContext(ctx context.Context, args []string, stdin io.Reader, stdout,
 	}
 	cfg.DisableDHT = *noDHT
 	cfg.DisableDHTPublish = *noDHTPublish
+	cfg.LayerDMode = *layerDMode
+	cfg.EndorseTrusted = *endorseTrusted
 	cfg.NoUpload = *leechOnly
 	cfg.DHTBootstrapAddrs = dhtBootstrap
+	cfg.RendezvousGlobal = !*noRendezvous
+	cfg.RendezvousTopics = rvTopics
+	cfg.RendezvousCommunities = rvCommunities
 	cfg.DHTInsecure = *dhtInsecure
 	cfg.Regtest = *regtest
 

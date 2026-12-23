@@ -3,6 +3,7 @@ package trust_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -40,6 +41,9 @@ func TestLoadOrCreateUnreadablePath(t *testing.T) {
 // component that should be a directory so os.Open fails with
 // ENOTDIR, which is not os.ErrNotExist.
 func TestLoadOrCreatePathTraverseFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows reports a file used as a directory as not found")
+	}
 	t.Parallel()
 	dir := t.TempDir()
 	// Make `dir/file` a regular file, then ask for `dir/file/trust.json`.

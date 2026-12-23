@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -348,7 +349,11 @@ func TestIdentityLoadFailureDegrades(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(cfg.IdentityPath, 0o644); err != nil {
+	mode, complaint := os.FileMode(0o644), "insecure permissions"
+	if runtime.GOOS == "windows" {
+		mode, complaint = 0o444, "read-only"
+	}
+	if err := os.Chmod(cfg.IdentityPath, mode); err != nil {
 		t.Fatal(err)
 	}
 
@@ -367,7 +372,7 @@ func TestIdentityLoadFailureDegrades(t *testing.T) {
 		t.Fatal("bad key file must not load")
 	}
 	if !strings.Contains(stderr.String(), "warning: identity load failed:") ||
-		!strings.Contains(stderr.String(), "insecure permissions") {
+		!strings.Contains(stderr.String(), complaint) {
 		t.Fatalf("stderr = %q", stderr.String())
 	}
 	// The rejected file is untouched — never regenerated.

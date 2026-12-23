@@ -37,6 +37,10 @@ type SearchRequest struct {
 	// Combine with Query, or leave Query empty to fetch every signed
 	// torrent from this publisher.
 	SignedBy string
+	// InfoHashes, when non-nil, restricts results to those torrents (40-char
+	// hex). A non-nil EMPTY slice therefore matches nothing, not everything. It
+	// is a filter only: it does not influence scores.
+	InfoHashes []string
 }
 
 // SearchHit is a single result row. Fields marked "torrent" populate for
@@ -77,6 +81,19 @@ type SearchResponse struct {
 	Total uint64      // total hit count across the whole index
 	Hits  []SearchHit // hits, up to Limit, ordered by descending Score
 	Took  time.Duration
+}
+
+// queryFailsToCompile reports whether q itself is at fault for a failed search:
+// it is retried on a pristine empty in-memory index, where only a malformed
+// query can fail. Used on the error path only.
+func queryFailsToCompile(q query.Query) bool {
+	probe, err := bleve.NewMemOnly(buildMapping())
+	if err != nil {
+		return false
+	}
+	defer func() { _ = probe.Close() }()
+	_, err = probe.Search(bleve.NewSearchRequestOptions(q, 1, 0, false))
+	return err != nil
 }
 
 // Search runs a query against the index.
@@ -142,6 +159,19 @@ func (i *Index) Search(req SearchRequest) (*SearchResponse, error) {
 			q = bleve.NewConjunctionQuery(q, signedQ)
 		}
 	}
+	if req.InfoHashes != nil {
+		if len(req.InfoHashes) == 0 {
+			return &SearchResponse{Hits: []SearchHit{}}, nil
+		}
+		terms := make([]query.Query, len(req.InfoHashes))
+		for n, ih := range req.InfoHashes {
+			tq := bleve.NewTermQuery(strings.ToLower(ih))
+			tq.SetField(fieldInfoHash)
+			tq.SetBoost(0) // a filter: it must not influence ranking
+			terms[n] = tq
+		}
+		q = bleve.NewConjunctionQuery(q, bleve.NewDisjunctionQuery(terms...))
+	}
 	sr := bleve.NewSearchRequestOptions(q, req.Limit, 0, false)
 	sr.Fields = []string{
 		fieldType,
@@ -161,6 +191,13 @@ func (i *Index) Search(req SearchRequest) (*SearchResponse, error) {
 
 	res, err := i.bleve.Search(sr)
 	if err != nil {
+		// Query compilation happens inside Search (invalid regexp, fuzziness
+		// above the max, ...): for a user-supplied query string that is a
+		// caller mistake, not a server fault, so type it as ErrBadQuery. The
+		// same error path also carries real index faults, so tell them apart.
+		if req.Query != "" && queryFailsToCompile(q) {
+			return nil, fmt.Errorf("%w: %v", ErrBadQuery, err)
+		}
 		return nil, fmt.Errorf("indexer: search: %w", err)
 	}
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/swartznet/swartznet/contracts/dhtschema"
 )
@@ -58,5 +59,29 @@ func TestManifestAddHitStillEvictsOldestWhenMany(t *testing.T) {
 	}
 	if len(entry.Hits) == 0 {
 		t.Error("evicted everything")
+	}
+}
+
+// TestFitHitToCapRuneSafe pins the N4 fix: fitHitToCap's byte-shrink must cut on
+// a rune boundary, never split a multi-byte UTF-8 rune (which would put mojibake
+// bytes on the wire). We feed a name of multi-byte runes long enough to require
+// truncation and assert the result is still valid UTF-8.
+func TestFitHitToCapRuneSafe(t *testing.T) {
+	// A name of 3-byte runes (U+4E2C = "宇", 3 bytes each) that overflows the
+	// cap, forcing repeated shrinks. Every intermediate cut must land on a rune
+	// boundary.
+	rune3 := "㸬" // 3-byte rune
+	name := strings.Repeat(rune3, 500)
+	h := dhtschema.KeywordHit{IH: bytes.Repeat([]byte{0xcd}, 20), N: name}
+	got := fitHitToCap(h)
+	if !utf8.ValidString(got.N) {
+		t.Fatalf("truncated name is not valid UTF-8 (rune split): %q", got.N)
+	}
+	if len(got.N) >= len(name) {
+		t.Fatalf("name not truncated: len=%d >= %d", len(got.N), len(name))
+	}
+	// The direct helper must also be rune-safe on its own.
+	if s := shrinkRuneSafe(strings.Repeat(rune3, 100)); !utf8.ValidString(s) {
+		t.Fatalf("shrinkRuneSafe split a rune: %q", s)
 	}
 }

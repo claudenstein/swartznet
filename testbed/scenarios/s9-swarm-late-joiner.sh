@@ -52,7 +52,7 @@ api_get() {
     # `set -o pipefail` caller parsing the (possibly empty) body
     # with python3 would otherwise abort on the first probe before
     # the prober container's daemon is even listening.
-    docker exec "$PROBER" curl -sf --max-time 5 "http://$1:7654$2" 2>/dev/null || true
+    docker exec "$PROBER" curl -sf -H "Host: localhost:7654" --max-time 5 "http://$1:7654$2" 2>/dev/null || true
 }
 
 progress_for() {
@@ -75,7 +75,7 @@ print('none')
 # has bound its HTTP port.
 wait_prober_ready() {
     for i in $(seq 1 60); do
-        if docker exec "$PROBER" curl -sf --max-time 2 \
+        if docker exec "$PROBER" curl -sf -H "Host: localhost:7654" --max-time 2 \
             "http://localhost:7654/healthz" > /dev/null 2>&1; then
             return 0
         fi

@@ -1,18 +1,22 @@
 // downloads.js — the Downloads tab: live torrent list, add-magnet, per-row
 // pause/resume/remove, indexing toggle, and a lazy per-file priority drawer.
 import * as api from '../api.js';
-import { el, clear, humanBytes, fmtRate, pct, shortHex, isHex40, badge, toast } from '../util.js';
+import { el, clear, humanBytes, fmtRate, pct, shortHex, isHex40, badge, toast, emptyState, pieceBar, setPieceBar } from '../util.js';
 
 const POLL_MS = 1000;
 
 export function render(container) {
-  const list = el('div', { class: 'dl-list' }, ['Loading…']);
+  const list = el('div', { class: 'dl-list' });
+  const emptyCard = emptyState('No torrents yet', 'Paste a magnet link above, or create a torrent from a file or folder.');
+  emptyCard.hidden = true;
+  const errorLine = el('p', { class: 'error', role: 'alert' });
+  errorLine.hidden = true;
   const expanded = new Set();     // infohashes whose file drawer is open
   const filesCache = new Map();   // infohash → files[]
   let timer = null, busy = false, stopped = false;
 
   const addRow = el('div', { class: 'add-row' }, [
-    el('input', { type: 'text', id: 'magnet', placeholder: 'magnet:?xt=urn:btih:… (magnet URI)', class: 'grow' }),
+    el('input', { type: 'text', id: 'magnet', 'aria-label': 'magnet link', placeholder: 'magnet:?xt=urn:btih:… (magnet URI)', class: 'grow' }),
     el('button', { class: 'btn primary', onclick: onAdd }, ['Add']),
     el('button', { class: 'btn', onclick: () => toggleCreate() }, ['Create torrent']),
   ]);
@@ -40,7 +44,7 @@ export function render(container) {
   cSeed.checked = true;
   const cSignLabel = el('label', {}, [cSign, ' Sign with my identity']);
   const createSubmit = el('button', { class: 'btn primary', onclick: onCreate }, ['Create']);
-  const createForm = el('div', { class: 'create-form', style: 'display:none' }, [
+  const createForm = el('div', { class: 'create-form', hidden: true }, [
     el('div', { class: 'muted small' }, ['Paths are on the machine running the daemon (localhost) — the daemon does the hashing.']),
     el('div', { class: 'add-row' }, [el('span', { class: 'flabel' }, ['Source']), cSrc]),
     el('div', { class: 'add-row' }, [el('span', { class: 'flabel' }, ['Output']), cOut]),
@@ -67,7 +71,7 @@ export function render(container) {
   let createOpen = false, signProbed = false;
   async function toggleCreate(open) {
     createOpen = open === undefined ? !createOpen : open;
-    createForm.style.display = createOpen ? '' : 'none';
+    createForm.hidden = !createOpen;
     if (createOpen && !signProbed) {
       signProbed = true; // disable "Sign" when no identity is loaded
       try {
@@ -126,69 +130,105 @@ export function render(container) {
     } catch (e) { toast(e.message, 'err'); }
   }
 
-  function fileDrawer(ih) {
-    const files = filesCache.get(ih) || [];
-    const rows = files.map((f) => el('tr', {}, [
-      el('td', { class: 'mono' }, [f.display_path || f.path]),
-      el('td', { class: 'num' }, [humanBytes(f.length)]),
-      el('td', { class: 'num' }, [pct(f.progress)]),
-      el('td', {}, [prioSelect(ih, f)]),
-    ]));
-    return el('div', { class: 'drawer' }, [
+  // ---- keyed, in-place rows ----------------------------------------------
+  // The list is PATCHED, never rebuilt: every row (and every file line in an open
+  // drawer) is a long-lived element keyed by infohash / file index, so a click,
+  // an open <select> dropdown or a focused control survives the 1 s poll.
+  const rows = new Map(); // infohash → row object (see makeRow)
+
+  function makeFileLine(ih, f) {
+    const tdPath = el('td', { class: 'mono' });
+    const tdSize = el('td', { class: 'num' });
+    const tdPct = el('td', { class: 'num' });
+    const sel = el('select', { class: 'prio', 'aria-label': 'priority' });
+    for (const p of ['none', 'normal', 'high']) sel.appendChild(el('option', { value: p }, [p]));
+    sel.addEventListener('change', () => setPrio(ih, f.index, sel.value));
+    const tr = el('tr', {}, [tdPath, tdSize, tdPct, el('td', {}, [sel])]);
+    return {
+      tr,
+      update(file) {
+        f = file;
+        tdPath.textContent = file.display_path || file.path;
+        tdSize.textContent = humanBytes(file.length);
+        tdPct.textContent = pct(file.progress);
+        // A dropdown the user is working in is never touched.
+        if (document.activeElement !== sel && sel.value !== file.priority) sel.value = file.priority;
+      },
+    };
+  }
+
+  function makeDrawer(ih) {
+    const tbody = el('tbody', {});
+    const empty = el('tr', {}, [el('td', { colspan: 4 }, ['(no files yet)'])]);
+    const lines = new Map(); // file index → line
+    const node = el('div', { class: 'drawer' }, [
       el('table', { class: 'files' }, [
         el('thead', {}, [el('tr', {}, [el('th', {}, ['File']), el('th', { class: 'num' }, ['Size']),
           el('th', { class: 'num' }, ['%']), el('th', {}, ['Priority'])])]),
-        el('tbody', {}, rows.length ? rows : [el('tr', {}, [el('td', { colspan: 4 }, ['(no files yet)'])])]),
+        tbody,
       ]),
     ]);
+    return {
+      node,
+      update(files) {
+        const seen = new Set();
+        files.forEach((f, i) => {
+          seen.add(f.index);
+          let line = lines.get(f.index);
+          if (!line) { line = makeFileLine(ih, f); lines.set(f.index, line); }
+          line.update(f);
+          if (tbody.children[i] !== line.tr) tbody.insertBefore(line.tr, tbody.children[i] || null);
+        });
+        for (const [idx, line] of lines) if (!seen.has(idx)) { line.tr.remove(); lines.delete(idx); }
+        if (!files.length) tbody.replaceChildren(empty);
+        else if (empty.parentNode) empty.remove();
+      },
+    };
   }
 
-  function prioSelect(ih, f) {
-    const sel = el('select', { class: 'prio' });
-    for (const p of ['none', 'normal', 'high']) {
-      sel.appendChild(el('option', { value: p, selected: f.priority === p }, [p]));
-    }
-    sel.addEventListener('change', () => setPrio(ih, f.index, sel.value));
-    return sel;
-  }
-
-  function torrentRow(t) {
-    const ih = t.infohash;
-    const title = t.name || shortHex(ih, 16);
-    const badges = [badge(t.status, t.status)];
-    if (t.queued) badges.push(badge('queued'));
-    if (t.signed_by) badges.push(badge('✓ ' + shortHex(t.signed_by, 8), t.trusted_publisher ? 'trusted' : ''));
-    if (t.indexing) badges.push(badge(`idx ${t.indexed_files || 0}/${t.files || 0}`, 'idx'));
-
-    const bar = el('div', { class: 'progress' }, [
-      el('div', { class: 'progress-fill', style: `width:${Math.round((t.progress || 0) * 100)}%` }),
+  function makeRow(ih) {
+    let cur = null; // latest snapshot, read by the handlers
+    const title = el('div', { class: 'row-title', title: ih });
+    const badges = el('div', { class: 'row-badges' });
+    const bar = pieceBar(0);
+    const meta = el('div', { class: 'row-meta' });
+    const pauseBtn = el('button', { class: 'btn', onclick: () => rowAction(
+      () => (cur.paused ? api.resumeTorrent(ih) : api.pauseTorrent(ih)), cur.paused ? 'resume' : 'pause') });
+    const idxBtn = el('button', { class: 'btn', onclick: () => rowAction(() => api.setIndexing(ih, !cur.indexing), 'indexing') });
+    const rmBtn = el('button', { class: 'btn danger', onclick: () => onRemove(ih) }, ['Remove']);
+    const filesBtn = el('button', { class: 'btn link', onclick: () => toggleFiles(ih) });
+    const root = el('div', { class: 'torrent' }, [
+      el('div', { class: 'row-head' }, [title, badges]),
+      bar, meta,
+      el('div', { class: 'row-controls' }, [pauseBtn, idxBtn, rmBtn, filesBtn]),
     ]);
-
-    const controls = el('div', { class: 'row-controls' }, [
-      t.paused
-        ? el('button', { class: 'btn', onclick: () => rowAction(() => api.resumeTorrent(ih), 'resume') }, ['Resume'])
-        : el('button', { class: 'btn', onclick: () => rowAction(() => api.pauseTorrent(ih), 'pause') }, ['Pause']),
-      el('button', { class: 'btn', onclick: () => rowAction(() => api.setIndexing(ih, !t.indexing), 'indexing') },
-        [t.indexing ? 'Unindex' : 'Index']),
-      el('button', { class: 'btn', onclick: () => onRemove(ih) }, ['Remove']),
-      el('button', { class: 'btn link', onclick: () => toggleFiles(ih) },
-        [expanded.has(ih) ? '▾ files' : '▸ files']),
-    ]);
-
-    const meta = el('div', { class: 'row-meta' }, [
-      `${humanBytes(t.bytes_completed)} / ${humanBytes(t.size)} · ${pct(t.progress)}`,
-      el('span', { class: 'sep' }, ['·']),
-      `${t.active_peers} peer(s)`,
-      el('span', { class: 'sep' }, ['·']),
-      `↓ ${fmtRate(t.download_rate)}  ↑ ${fmtRate(t.upload_rate)}`,
-    ]);
-
-    return el('div', { class: 'torrent' + (t.paused ? ' paused' : '') }, [
-      el('div', { class: 'row-head' }, [el('div', { class: 'row-title', title: ih }, [title]),
-        el('div', { class: 'row-badges' }, badges)]),
-      bar, meta, controls,
-      expanded.has(ih) ? fileDrawer(ih) : null,
-    ]);
+    let drawer = null, badgeSig = '';
+    return {
+      el: root,
+      update(t) {
+        cur = t;
+        root.className = 'torrent ' + (t.status || '') + (t.paused ? ' paused' : '');
+        const name = t.name || shortHex(ih, 16);
+        if (title.textContent !== name) title.textContent = name;
+        const b = [badge(t.status, t.status)];
+        if (t.queued) b.push(badge('queued', 'queued'));
+        if (t.signed_by) b.push(badge('✓ ' + shortHex(t.signed_by, 8), t.trusted_publisher ? 'trusted' : ''));
+        if (t.indexing) b.push(badge(`idx ${t.indexed_files || 0}/${t.files || 0}`, 'idx'));
+        const sig = b.map((x) => x.className + x.textContent).join('|');
+        if (sig !== badgeSig) { badgeSig = sig; badges.replaceChildren(...b); }
+        setPieceBar(bar, t.progress);
+        meta.textContent = `${humanBytes(t.bytes_completed)} / ${humanBytes(t.size)} · ${pct(t.progress)} · ` +
+          `${t.active_peers} peer(s) · ↓ ${fmtRate(t.download_rate)}  ↑ ${fmtRate(t.upload_rate)}`;
+        pauseBtn.textContent = t.paused ? 'Resume' : 'Pause';
+        idxBtn.textContent = t.indexing ? 'Unindex' : 'Index';
+        const open = expanded.has(ih);
+        filesBtn.textContent = open ? '▾ files' : '▸ files';
+        if (open) {
+          if (!drawer) { drawer = makeDrawer(ih); root.appendChild(drawer.node); }
+          drawer.update(filesCache.get(ih) || []);
+        } else if (drawer) { drawer.node.remove(); drawer = null; }
+      },
+    };
   }
 
   async function onRemove(ih) {
@@ -205,15 +245,29 @@ export function render(container) {
     try {
       const r = await api.getTorrents();
       const torrents = r.torrents || [];
-      clear(list);
-      if (!torrents.length) { list.appendChild(el('p', { class: 'empty' }, ['No torrents. Add a magnet above.'])); }
-      else torrents.forEach((t) => list.appendChild(torrentRow(t)));
+      // Open drawers follow the download: refetch their files on every poll.
+      await Promise.all(torrents.filter((t) => expanded.has(t.infohash)).map(async (t) => {
+        try { filesCache.set(t.infohash, (await api.getFiles(t.infohash)).files || []); } catch { /* keep the last list */ }
+      }));
+      if (stopped) return;
+      errorLine.hidden = true;
+      emptyCard.hidden = torrents.length > 0;
+      const live = new Set();
+      torrents.forEach((t, i) => {
+        live.add(t.infohash);
+        let row = rows.get(t.infohash);
+        if (!row) { row = makeRow(t.infohash); rows.set(t.infohash, row); }
+        row.update(t);
+        if (list.children[i] !== row.el) list.insertBefore(row.el, list.children[i] || null);
+      });
+      for (const [ih, row] of rows) if (!live.has(ih)) { row.el.remove(); rows.delete(ih); expanded.delete(ih); filesCache.delete(ih); }
     } catch (e) {
-      clear(list); list.appendChild(el('p', { class: 'error' }, ['Failed to load: ' + e.message]));
+      errorLine.textContent = 'Failed to load: ' + e.message;
+      errorLine.hidden = false;
     } finally { busy = false; }
   }
 
-  clear(container).append(addRow, createForm, list);
+  clear(container).append(addRow, createForm, errorLine, emptyCard, list);
 
   return {
     // Guard against a tab switch that calls stop() while the initial refresh()

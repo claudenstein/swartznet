@@ -27,6 +27,8 @@ RUN chmod +x /usr/local/bin/swartznet
 # gets its own ephemeral filesystem; persistent state is
 # mounted from the host via docker-compose volumes.
 ENV SWARTZNET_DATA=/data
+# Every node runs with --regtest, which the CLI refuses without this opt-in.
+ENV SWARTZNET_UNSAFE=1
 RUN mkdir -p /data
 
 # Testbed fixture — a small deterministic content tree plus its

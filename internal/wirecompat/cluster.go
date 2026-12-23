@@ -35,6 +35,12 @@ type Cluster struct {
 // reverse order at test cleanup.
 func NewCluster(t *testing.T, n int) *Cluster {
 	t.Helper()
+	return NewClusterWith(t, n, nil)
+}
+
+// NewClusterWith is NewCluster with a hook to adjust each node's config.
+func NewClusterWith(t *testing.T, n int, mutate func(*config.Config)) *Cluster {
+	t.Helper()
 	c := &Cluster{}
 	for i := 0; i < n; i++ {
 		root := t.TempDir()
@@ -44,6 +50,9 @@ func NewCluster(t *testing.T, n int) *Cluster {
 			DisableDHT:            true,
 			DisablePortForwarding: true,
 			Seed:                  true,
+		}
+		if mutate != nil {
+			mutate(&cfg)
 		}
 		eng, err := engine.New(t.Context(), cfg, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
 		if err != nil {

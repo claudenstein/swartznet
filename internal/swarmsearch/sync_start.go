@@ -2,6 +2,7 @@ package swarmsearch
 
 import (
 	"errors"
+	"math/rand/v2"
 	"time"
 
 	"github.com/swartznet/swartznet/contracts/ltepwire"
@@ -38,7 +39,7 @@ func (p *Protocol) StartSync(peerAddr string, filter ltepwire.SyncFilter, localR
 		return nil, ErrNoSender
 	}
 
-	txid := p.nextTxID()
+	txid := p.newSyncTxID(peerAddr)
 	sess := NewSyncSession(txid, RoleInitiator, localRecords)
 	begin := sess.Begin(filter)
 	p.registerSyncSession(peerAddr, sess) // before send
@@ -53,6 +54,18 @@ func (p *Protocol) StartSync(peerAddr string, filter ltepwire.SyncFilter, localR
 		return nil, err
 	}
 	return sess, nil
+}
+
+// newSyncTxID picks a random id for a session we open. Both sides of a
+// connection open sessions in one (peer, txid) registry, and with counters that
+// both start at 1 they would collide and replace each other's session.
+func (p *Protocol) newSyncTxID(peerAddr string) uint32 {
+	for {
+		id := rand.Uint32()
+		if id != 0 && p.lookupSyncSession(peerAddr, id) == nil {
+			return id
+		}
+	}
 }
 
 // SendSyncNeed sends a sync_need for the given element ids.

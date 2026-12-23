@@ -2,8 +2,12 @@ package ltepwire_test
 
 import (
 	"bytes"
+	"math"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/anacrolix/torrent/bencode"
 
 	"github.com/swartznet/swartznet/contracts/ltepwire"
 )
@@ -214,4 +218,97 @@ func isValidTrunc(s string) bool {
 		}
 	}
 	return true
+}
+
+// TestDecodeResultBounds pins the S1 inbound-bound fix: the decode side must
+// match the documented responder cap (docs/06 §Security, "response capped at
+// 100 hits"). An oversized frame is rejected before deep decode; a valid frame
+// with more hits / matches than the caps is truncated, not decoded whole.
+func TestDecodeResultBounds(t *testing.T) {
+	t.Parallel()
+
+	// A frame larger than ltepwire.MaxResultBytes must be rejected up front.
+	big := make([]byte, ltepwire.MaxResultBytes+1)
+	for i := range big {
+		big[i] = 'x'
+	}
+	if _, err := ltepwire.DecodeResult(big); err == nil {
+		t.Fatal("oversized result frame accepted")
+	}
+
+	// Also when it is valid bencode, which only the size cap can reject. A
+	// small frame of the same shape must decode.
+	padded := func(pad int) []byte {
+		s := strings.Repeat("p", pad)
+		return []byte("d4:hitsle8:msg_typei1e3:pad" + strconv.Itoa(pad) + ":" + s + "4:txidi7ee")
+	}
+	if _, err := ltepwire.DecodeResult(padded(100)); err != nil {
+		t.Fatalf("control frame rejected: %v", err)
+	}
+	if _, err := ltepwire.DecodeResult(padded(ltepwire.MaxResultBytes)); err == nil {
+		t.Fatal("oversized but well-formed result frame accepted")
+	}
+
+	// A well-formed result with MORE than ltepwire.MaxResultHits must truncate to the
+	// cap (not fail, not decode whole).
+	hits := make([]ltepwire.Hit, ltepwire.MaxResultHits+50)
+	for i := range hits {
+		hits[i] = ltepwire.Hit{IH: ih20(), N: "n"}
+	}
+	frame, err := ltepwire.EncodeResult(ltepwire.Result{TxID: 1, Total: len(hits), Hits: hits})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ltepwire.DecodeResult(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Hits) != ltepwire.MaxResultHits {
+		t.Fatalf("decoded %d hits, want truncated to %d", len(got.Hits), ltepwire.MaxResultHits)
+	}
+
+	// A single hit with MORE than ltepwire.MaxMatchesPerHit matches must truncate.
+	many := make([]ltepwire.FileMatch, ltepwire.MaxMatchesPerHit+10)
+	for i := range many {
+		many[i] = ltepwire.FileMatch{FI: i, FP: "f"}
+	}
+	frame2, err := ltepwire.EncodeResult(ltepwire.Result{TxID: 2, Total: 1, Hits: []ltepwire.Hit{{IH: ih20(), N: "n", Matches: many}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got2, err := ltepwire.DecodeResult(frame2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got2.Hits) != 1 || len(got2.Hits[0].Matches) != ltepwire.MaxMatchesPerHit {
+		t.Fatalf("matches not truncated: hits=%d matches=%d, want 1 hit / %d matches",
+			len(got2.Hits), len(got2.Hits[0].Matches), ltepwire.MaxMatchesPerHit)
+	}
+}
+
+// A hostile peer does not use EncodeResult, so DecodeResult must normalize
+// rank, counters and over-long strings itself.
+func TestDecodeResultNormalizesHostileHit(t *testing.T) {
+	raw, err := bencode.Marshal(ltepwire.Result{
+		MsgType: ltepwire.MsgTypeResult, TxID: 1, Total: -5,
+		Hits: []ltepwire.Hit{{
+			IH: make([]byte, 20), N: strings.Repeat("x", 200_000),
+			S: -7, L: -1, Sz: -1, T: -1, Rank: math.MaxInt64 - 100,
+			Matches: []ltepwire.FileMatch{{FI: -3, FP: strings.Repeat("p", 5000)}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := ltepwire.DecodeResult(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := r.Hits[0]
+	if h.Rank != 1000 || h.S != 0 || h.L != 0 || h.Sz != 0 || h.T != 0 || r.Total != 0 {
+		t.Fatalf("not normalized: %+v total=%d", h, r.Total)
+	}
+	if len(h.N) > ltepwire.MaxHitNameBytes || len(h.Matches[0].FP) > ltepwire.MaxHitNameBytes || h.Matches[0].FI != 0 {
+		t.Fatalf("strings/FI not bounded: n=%d fp=%d fi=%d", len(h.N), len(h.Matches[0].FP), h.Matches[0].FI)
+	}
 }

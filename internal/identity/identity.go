@@ -19,6 +19,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 // KeyFilePerms is the exact mode identity.key is created with and must keep.
@@ -65,8 +66,22 @@ func loadFromDisk(path string) (*Identity, error) {
 	if st.IsDir() {
 		return nil, fmt.Errorf("identity: %q is a directory, not a key file", path)
 	}
-	if perm := st.Mode().Perm(); perm != KeyFilePerms {
-		return nil, fmt.Errorf("identity: %q has insecure permissions %#o, want %#o (chmod or delete the file)", path, perm, KeyFilePerms)
+	// The exact-0600 gate is a Unix permission-bit check. On Windows the OS has
+	// no Unix mode bits: os.Stat reports regular files as 0666 (or 0444 when
+	// read-only) and os.Chmod cannot set 0600, so demanding exactly 0600 would
+	// reject EVERY key file the shipped Windows build creates — the node would
+	// silently lose its identity (publisher pubkey, Layer-D, signing) on the
+	// second run. There we enforce only "not read-only" (0444 / write-protected),
+	// which is the meaningful Windows analogue of "not world-writable".
+	if runtime.GOOS != "windows" {
+		if perm := st.Mode().Perm(); perm != KeyFilePerms {
+			return nil, fmt.Errorf("identity: %q has insecure permissions %#o, want %#o (chmod or delete the file)", path, perm, KeyFilePerms)
+		}
+	} else if perm := st.Mode().Perm(); perm == 0o444 {
+		// Windows: reject a read-only (write-protected) key file — the closest
+		// available signal to the Unix "not group/other-writable" guarantee. A
+		// normally-created file reports 0666 and is accepted.
+		return nil, fmt.Errorf("identity: %q is read-only on Windows (delete or un-protect the file)", path)
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -87,6 +102,32 @@ func loadFromDisk(path string) (*Identity, error) {
 	}, nil
 }
 
+// linkFile is os.Link; a variable so tests can simulate a filesystem without
+// hard-link support.
+var linkFile = os.Link
+
+// createExcl writes priv to path with O_EXCL (fails with ErrExist if present).
+func createExcl(path string, priv []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, KeyFilePerms)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(priv)
+	if werr == nil {
+		werr = f.Chmod(KeyFilePerms)
+	}
+	if werr == nil {
+		werr = f.Sync()
+	}
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		_ = os.Remove(path)
+	}
+	return werr
+}
+
 // create mints and persists a fresh keypair. The parent directory is created
 // here — not on the load path — so a refused load has no side effects.
 func create(path string) (*Identity, error) {
@@ -97,12 +138,42 @@ func create(path string) (*Identity, error) {
 	if err != nil {
 		return nil, fmt.Errorf("identity: generate: %w", err)
 	}
-	if err := os.WriteFile(path, priv, KeyFilePerms); err != nil {
+	// Write a private temp file, then link it into place: link fails with
+	// EEXIST rather than replacing, so a racing first start (daemon + CLI)
+	// never overwrites the key the other process already holds, and a crash
+	// never leaves a truncated key file at the final path.
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
 		return nil, fmt.Errorf("identity: write %q: %w", path, err)
 	}
-	// WriteFile's mode is umask-subject; the load gate demands exactly 0600.
-	if err := os.Chmod(path, KeyFilePerms); err != nil {
-		return nil, fmt.Errorf("identity: chmod %q: %w", path, err)
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	_, werr := f.Write(priv)
+	if werr == nil {
+		werr = f.Chmod(KeyFilePerms) // CreateTemp is 0600 already; guards odd filesystems
+	}
+	if werr == nil {
+		werr = f.Sync()
+	}
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		return nil, fmt.Errorf("identity: write %q: %w", path, werr)
+	}
+	if err := linkFile(tmp, path); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return loadFromDisk(path) // lost the race: adopt the winner's key
+		}
+		// Hard links are unsupported on some filesystems (FAT/exFAT, some
+		// network mounts): fall back to an O_EXCL create, which still never
+		// replaces an existing key.
+		if err := createExcl(path, priv); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				return loadFromDisk(path)
+			}
+			return nil, fmt.Errorf("identity: write %q: %w", path, err)
+		}
 	}
 	return &Identity{
 		PrivateKey: priv,

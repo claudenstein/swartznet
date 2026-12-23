@@ -14,9 +14,17 @@ import (
 
 // contentFingerprint hashes a companion index's CORPUS (its torrent records,
 // which carry the extracted content) while ignoring the top-level GeneratedAt +
-// Publisher fields. Per-torrent hashes are XORed so the result is independent of
-// the torrent order the corpus source yields (infohashes are unique, so no two
-// cancel out). Two rebuilds of the same corpus produce the same fingerprint.
+// Publisher fields. Per-torrent hashes are COMBINED ORDER-INSENSITIVELY but
+// WITHOUT cancellation: each record hash is added into a 256-bit accumulator mod
+// 2^256 (equivalently, XOR-then-rehash is NOT used — plain addition is
+// commutative, so any torrent order yields the same fingerprint, and addition
+// never cancels two distinct records to the zero accumulator the way a raw XOR
+// of equal hashes would). Two rebuilds of the same corpus produce the same
+// fingerprint; two different corpora collide only on a genuine 256-bit addition
+// collision (negligible), and — unlike the old XOR — a collision can never be
+// induced by duplicate/cancelling records. The monotonic-GeneratedAt guard in
+// publishLocked still treats a collision as "unchanged", so even the negligible
+// collision case degrades to a stale timestamp, never data loss.
 func contentFingerprint(idx CompanionIndex) [32]byte {
 	var fp [32]byte
 	for _, tr := range idx.Torrents {
@@ -25,11 +33,21 @@ func contentFingerprint(idx CompanionIndex) [32]byte {
 			continue
 		}
 		h := sha256.Sum256(raw)
-		for i := range fp {
-			fp[i] ^= h[i]
-		}
+		addMod256(&fp, h)
 	}
 	return fp
+}
+
+// addMod256 adds h into acc modulo 2^256 (multi-precision addition with carry).
+// Commutative and cancellation-free, so the fingerprint is order-independent and
+// two distinct record sets cannot XOR-cancel to a false "unchanged".
+func addMod256(acc *[32]byte, h [32]byte) {
+	var carry uint16
+	for i := 31; i >= 0; i-- {
+		sum := uint16(acc[i]) + uint16(h[i]) + carry
+		acc[i] = byte(sum & 0xff)
+		carry = sum >> 8
+	}
 }
 
 // ErrTooSoon is returned by RefreshNow when a manual refresh is throttled.
@@ -84,6 +102,7 @@ type Publisher struct {
 	lastError      string
 	publishedCount int
 	lastSeededIH   [20]byte // the companion seed torrent currently held (zero = none)
+	lastSeededPath string   // file backing lastSeededIH; must outlive the seed it serves
 	// lastContentFP fingerprints the last-published CORPUS (torrents + content,
 	// excluding the timestamp); lastGeneratedAt is the timestamp that went with
 	// it. When a rebuild's content is unchanged, the publisher reuses that
@@ -267,6 +286,12 @@ func (p *Publisher) refreshOnce(parent context.Context) {
 		advertised := p.lastSeededIH
 		p.mu.Unlock()
 		if [20]byte(infoHash) != advertised {
+			defer func() {
+				p.mu.Lock()
+				keep := p.lastSeededPath
+				p.mu.Unlock()
+				sweepSnapshots(p.opts.Dir, idx.Publisher, keep)
+			}()
 			if derr := p.seeder.DropTorrent([20]byte(infoHash)); derr != nil {
 				p.log.Debug("companion.publisher.drop_orphan_warn", "err", derr)
 			}
@@ -280,12 +305,14 @@ func (p *Publisher) refreshOnce(parent context.Context) {
 	p.mu.Lock()
 	prev := p.lastSeededIH
 	p.lastSeededIH = [20]byte(infoHash)
+	p.lastSeededPath = jsonPath
 	p.mu.Unlock()
 	if prev != ([20]byte{}) && prev != [20]byte(infoHash) {
 		if err := p.seeder.DropTorrent(prev); err != nil {
 			p.log.Debug("companion.publisher.drop_warn", "err", err)
 		}
 	}
+	sweepSnapshots(p.opts.Dir, idx.Publisher, jsonPath)
 	p.recordSuccess(infoHash.HexString())
 	p.log.Info("companion.publisher.refreshed", "infohash", infoHash.HexString(), "torrents", len(idx.Torrents))
 }

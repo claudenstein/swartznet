@@ -7,23 +7,42 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
-// fakeCaps is an in-package CapabilitiesController double.
+// fakeCaps is an in-package CapabilitiesController double. The mutex guards the
+// double's OWN fields so a concurrent-PATCH test can run under -race without the
+// double itself racing (the server serializes via capMu; the real daemon's
+// controller is separately locked — the double just needs to be safe to hammer).
 type fakeCaps struct {
+	mu        sync.Mutex
 	sharing   SharingPrefs
 	publisher bool
 }
 
-func (f *fakeCaps) Sharing() SharingPrefs     { return f.sharing }
-func (f *fakeCaps) SetSharing(p SharingPrefs) { f.sharing = p }
-func (f *fakeCaps) Publisher() bool           { return f.publisher }
+func (f *fakeCaps) Sharing() SharingPrefs {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sharing
+}
+func (f *fakeCaps) SetSharing(p SharingPrefs) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sharing = p
+}
+func (f *fakeCaps) Publisher() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.publisher
+}
 
 // liveMask mimics ltepwire.Announced for the operator bits + a fixed publisher
 // bit, computed inline so the httpapi test imports no contract package.
 func (f *fakeCaps) liveMask() uint64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	var m uint64
 	switch f.sharing.ShareLocal {
 	case 2:
@@ -226,5 +245,45 @@ func TestPatchCapabilitiesCrossOriginRejected(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("cross-origin PATCH = %d, want 403", resp.StatusCode)
+	}
+}
+
+// TestPatchCapabilitiesConcurrentNoLostUpdate pins coverage gap #5: concurrent
+// PATCHes to disjoint fields must NOT lose updates. The capMu serializes the
+// read-merge-write, so a PATCH that sets share_local and a concurrent PATCH that
+// sets file_hits both survive — without the lock, each would read the same base
+// and clobber the other's field (last-writer-wins lost update). Run under -race.
+func TestPatchCapabilitiesConcurrentNoLostUpdate(t *testing.T) {
+	caps := &fakeCaps{sharing: SharingPrefs{ShareLocal: 0, FileHits: false, ContentHits: false}}
+	addr := capServer(t, caps)
+
+	const n = 32
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			// Half the goroutines set share_local, half set file_hits — disjoint
+			// fields, so a correct merge keeps BOTH outcomes.
+			var body string
+			if i%2 == 0 {
+				body = `{"share_local":2}`
+			} else {
+				body = `{"file_hits":true}`
+			}
+			resp := patchCaps(t, addr, body)
+			resp.Body.Close()
+		}(i)
+	}
+	wg.Wait()
+
+	caps.mu.Lock()
+	got := caps.sharing
+	caps.mu.Unlock()
+	if got.ShareLocal != 2 {
+		t.Errorf("share_local = %d, want 2 (concurrent share_local PATCH lost)", got.ShareLocal)
+	}
+	if !got.FileHits {
+		t.Error("file_hits = false, want true (concurrent file_hits PATCH lost)")
 	}
 }

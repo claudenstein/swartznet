@@ -26,6 +26,7 @@ import (
 func cmdCrawlProbe(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("crawl-probe", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	setHelp(fs, "crawl-probe --addr <host:port> [flags]", "One-shot BEP-51 sample_infohashes probe of one DHT node (ops diagnostic).", `swartznet crawl-probe --addr 127.0.0.1:6881 --json`)
 	var (
 		addrStr   string
 		targetHex string

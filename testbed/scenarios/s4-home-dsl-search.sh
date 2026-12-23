@@ -28,11 +28,11 @@ fail() { echo "FAIL: $1"; exit 1; }
 pass() { echo "PASS: $1"; }
 
 api_get() {
-    docker exec "$PROBER" curl -sf --max-time 5 "http://$1:7654$2" 2>/dev/null
+    docker exec "$PROBER" curl -sf -H "Host: localhost:7654" --max-time 5 "http://$1:7654$2" 2>/dev/null
 }
 
 api_post_search() {
-    docker exec "$PROBER" curl -sf --max-time 5 \
+    docker exec "$PROBER" curl -sf -H "Host: localhost:7654" --max-time 5 \
         -X POST -H 'Content-Type: application/json' \
         -d "{\"q\":\"aethergram\",\"limit\":5}" \
         "http://$1:7654/search" 2>/dev/null
