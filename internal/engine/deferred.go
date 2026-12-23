@@ -168,7 +168,32 @@ func (e *Engine) reconnect(h *Handle, pc *torrent.PeerConn, addr *net.TCPAddr) {
 		case <-tick.C:
 		}
 	}
-	h.T.AddPeers([]torrent.PeerInfo{{Addr: addr, Source: torrent.PeerSourceDirect}})
+	e.redial(h, addr)
+}
+
+// redial dials addr until a connection to it exists, waiting 1, 2, 4, 8 and 16 s
+// between tries. The library forgets a peer whose dial fails, and we closed a
+// working connection to get here: without DHT or trackers it may be the only one.
+func (e *Engine) redial(h *Handle, addr *net.TCPAddr) {
+	peer := []torrent.PeerInfo{{Addr: addr, Source: torrent.PeerSourceDirect}}
+	for wait := time.Second; ; wait *= 2 {
+		h.T.AddPeers(peer)
+		if wait > 16*time.Second {
+			return
+		}
+		select {
+		case <-e.bgCtx.Done():
+			return
+		case <-h.removed:
+			return
+		case <-time.After(wait):
+		}
+		for _, c := range h.T.PeerConns() {
+			if c.RemoteAddr.String() == addr.String() {
+				return
+			}
+		}
+	}
 }
 
 func connListed(t *torrent.Torrent, pc *torrent.PeerConn) bool {

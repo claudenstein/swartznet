@@ -23,6 +23,7 @@ format follows [Keep a Changelog][kac]; the project follows
 
 - Record sync: a sync could be closed as complete while its last records were still being sent.
 - With an automatic port (`--port 0`), startup on Windows could fail when the chosen TCP port was reserved for UDP. Another port is now tried.
+- A magnet could stall when reconnecting to its only peer failed once. The reconnection is now retried for about 30 seconds.
 - **Finished downloads stay searchable.** The BitTorrent library drops the connection between two peers that both have the whole torrent. It is now kept when the peer speaks `sn_search`, and still closed otherwise.
 - A companion index is read only once it is verified and has its final name; on Windows the fetch could fail.
 - Testbed: the driver could exit without running anything when many source files were newer than its binary.
