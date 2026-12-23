@@ -161,3 +161,19 @@ func TestSubtitleDispatchBeatsPlaintext(t *testing.T) {
 		t.Errorf("vtt dispatch = %s, want subtitle", name)
 	}
 }
+
+// ASS/SSA files are claimed by the subtitle extractor but their
+// "Dialogue:" lines carry no SRT timecodes, so they used to yield nothing.
+func TestSubtitle_ASSDialogueIndexed(t *testing.T) {
+	ass := "[Script Info]\nTitle: x\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n" +
+		"Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\i1}Hello world{\\i0}, again\\Nsecond line\n" +
+		"Comment: 0,0:00:04.00,0:00:05.00,Default,,0,0,0,,not dialogue\n"
+	chunks, err := NewSubtitleExtractor().Extract(strings.NewReader(ass), 0)
+	if err != nil || len(chunks) != 1 {
+		t.Fatalf("chunks=%d err=%v, want 1 chunk", len(chunks), err)
+	}
+	got := chunks[0].Text
+	if got != "Hello world, again\nsecond line" {
+		t.Errorf("text = %q", got)
+	}
+}

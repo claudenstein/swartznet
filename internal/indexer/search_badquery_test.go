@@ -69,3 +69,20 @@ func TestSearchAtLeastOneMalformedRejected(t *testing.T) {
 		t.Fatal("no candidate malformed query was classified ErrBadQuery — the guard never fires")
 	}
 }
+
+// Errors raised while compiling the query inside bleve.Search (invalid
+// regexp, fuzziness above the max) are caller mistakes too: ErrBadQuery,
+// so the API answers 400 instead of 500.
+func TestSearchSearchTimeErrorsAreBadQuery(t *testing.T) {
+	t.Parallel()
+	idx, err := indexer.Open(filepath.Join(t.TempDir(), "idx"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idx.Close()
+	for _, q := range []string{"/[/", "name:/(/", "ubuntu~99"} {
+		if _, err := idx.Search(indexer.SearchRequest{Query: q}); !errors.Is(err, indexer.ErrBadQuery) {
+			t.Errorf("Search(%q) error = %v, want ErrBadQuery", q, err)
+		}
+	}
+}

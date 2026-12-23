@@ -63,8 +63,8 @@ func buildFlateBombPDF(t *testing.T, decompressedSize int) []byte {
 // decompressed content exceeds the extract cap, so it is skipped, and peak
 // allocation stays bounded.
 func TestPDFFlateBombIsBounded(t *testing.T) {
-	const decompressed = 256 << 20 // 256 MiB of text operators
-	const extractCap = 2 << 20     // 2 MiB extract budget (> the PDF, < the bomb)
+	const decompressed = 32 << 20 // 32 MiB of text operators
+	const extractCap = 2 << 20    // 2 MiB extract budget (> the PDF, < the bomb)
 
 	data := buildFlateBombPDF(t, decompressed)
 	if len(data) > extractCap {
@@ -84,7 +84,7 @@ func TestPDFFlateBombIsBounded(t *testing.T) {
 	if len(chunks) != 0 {
 		t.Errorf("expected no chunks from a skipped bomb page, got %d", len(chunks))
 	}
-	const allocCap = 48 << 20 // far below 256 MiB, comfortably above bounded work
+	const allocCap = 24 << 20 // below the 32 MiB bomb, comfortably above bounded work
 	if grew := after.TotalAlloc - before.TotalAlloc; grew > allocCap {
 		t.Fatalf("PDF extraction allocated %d bytes for a %d-byte cap — the bomb was materialized", grew, extractCap)
 	}

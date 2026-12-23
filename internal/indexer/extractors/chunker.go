@@ -1,6 +1,9 @@
 package extractors
 
-import "strings"
+import (
+	"strings"
+	"unicode/utf8"
+)
 
 // DefaultChunkTargetBytes is the nominal size we try to hit for each
 // content chunk. Tuned to 2 KiB as of M13e based on the v1.0.0
@@ -185,15 +188,22 @@ func chunkByLine(text string, targetBytes, maxChunk int) []Chunk {
 				out = append(out, Chunk{Text: cur.String(), Offset: int64(curOff)})
 				cur.Reset()
 			}
-			for offset := 0; offset < len(line); offset += targetBytes {
+			for offset := 0; offset < len(line); {
 				end := offset + targetBytes
-				if end > len(line) {
+				if end >= len(line) {
 					end = len(line)
+				} else {
+					// Back the cut up to a rune start so no chunk holds a
+					// split UTF-8 sequence (CJK paragraphs have no newlines).
+					for end > offset+1 && !utf8.RuneStart(line[end]) {
+						end--
+					}
 				}
 				out = append(out, Chunk{
 					Text:   line[offset:end],
 					Offset: int64(pos + offset),
 				})
+				offset = end
 			}
 			pos = lineEndAbs
 			continue

@@ -3,6 +3,7 @@ package extractors
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestChunkTextSmallStaysWhole(t *testing.T) {
@@ -159,5 +160,33 @@ func TestPlaintextChunksLargeInput(t *testing.T) {
 	}
 	if len(chunks) < 2 {
 		t.Fatalf("plaintext extractor returned %d chunks, want >= 2", len(chunks))
+	}
+}
+
+// A single long line (CJK paragraph, minified JSON) is hard-split; the cut
+// must land on rune starts so every chunk is valid UTF-8, and the chunks
+// must still concatenate back to the input.
+func TestChunkText_LongLineSplitsOnRuneBoundaries(t *testing.T) {
+	for name, in := range map[string]string{
+		"cjk":   strings.Repeat("日本語のテキスト", 3000),
+		"emoji": strings.Repeat("a😀", 4000),
+	} {
+		chunks := chunkText(in, DefaultChunkTargetBytes)
+		if len(chunks) < 2 {
+			t.Fatalf("%s: want several chunks, got %d", name, len(chunks))
+		}
+		var joined strings.Builder
+		for i, c := range chunks {
+			if !utf8.ValidString(c.Text) {
+				t.Fatalf("%s: chunk %d is not valid UTF-8", name, i)
+			}
+			if c.Offset != int64(joined.Len()) {
+				t.Fatalf("%s: chunk %d offset %d, want %d", name, i, c.Offset, joined.Len())
+			}
+			joined.WriteString(c.Text)
+		}
+		if joined.String() != in {
+			t.Fatalf("%s: chunks do not reproduce the input", name)
+		}
 	}
 }

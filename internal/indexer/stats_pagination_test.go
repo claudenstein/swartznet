@@ -15,16 +15,19 @@ import (
 // from=1000. textSum must equal the total text length.
 func TestStatsContentDocPaginationIncrement(t *testing.T) {
 	t.Parallel()
-	if testing.Short() {
-		t.Skip("indexes 1001 content docs; takes ~10s")
+	for _, total := range []int{41, 40, 20} {
+		t.Run(fmt.Sprint(total), func(t *testing.T) { t.Parallel(); checkStatsPagination(t, total) })
 	}
+}
+
+func checkStatsPagination(t *testing.T, total int) {
 	idx, err := indexer.Open(filepath.Join(t.TempDir(), "idx"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer idx.Close()
+	indexer.SetScanBatchForTest(idx, 20)
 
-	const total = 1001
 	const text = "page text"
 	for i := 0; i < total; i++ {
 		ih := fmt.Sprintf("%040d", i+1)
@@ -50,7 +53,7 @@ func TestStatsContentDocPaginationIncrement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stats: %v", err)
 	}
-	if st.ContentCount != total {
+	if st.ContentCount != uint64(total) {
 		t.Errorf("ContentCount = %d, want %d", st.ContentCount, total)
 	}
 	wantBytes := int64(len(text) * total)
