@@ -45,6 +45,9 @@ type PeerState struct {
 	// ratelimit.go). Guarded by Protocol.mu.
 	annBucket   tokenBucket
 	peersBucket tokenBucket
+	// Outbound pacing of our own sn_peers to this peer (see sendGossip).
+	gossipOut      tokenBucket
+	gossipDeferred bool
 }
 
 type announceReq struct {

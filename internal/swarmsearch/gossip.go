@@ -3,6 +3,7 @@ package swarmsearch
 import (
 	"net"
 	"strconv"
+	"time"
 
 	"github.com/swartznet/swartznet/contracts/ltepwire"
 )
@@ -113,6 +114,20 @@ func (p *Protocol) gossipToAllLocked() {
 func (p *Protocol) sendGossip(tok PeerToken) {
 	recipient := tok.Addr()
 	p.mu.Lock()
+	// Pace our own sn_peers per recipient below the limit the receiver applies
+	// (snPeersBurst / snPeersRefillEvery, with a margin of 2 for jitter). Every
+	// newly gossip-capable peer triggers a frame to EVERY capable peer, so a
+	// burst of joins would otherwise trip the recipient's limiter and get this
+	// honest node charged. An over-pace request is deferred, not dropped: one
+	// timer per peer re-queues it, and the frame then carries the full list.
+	if ps := p.peers[recipient]; ps != nil && !ps.gossipOut.allow(p.now(), snPeersBurst-2, snPeersRefillEvery) {
+		if !ps.gossipDeferred {
+			ps.gossipDeferred = true
+			time.AfterFunc(snPeersRefillEvery, func() { p.releaseDeferredGossip(tok) })
+		}
+		p.mu.Unlock()
+		return
+	}
 	t := p.transport
 	addrs := make([]ltepwire.CompactAddr, 0, ltepwire.MaxPeersPerGossip)
 	for a, ps := range p.peers {
@@ -137,6 +152,20 @@ func (p *Protocol) sendGossip(tok PeerToken) {
 	}
 	if err := t.SendExtension(tok, frame); err != nil {
 		p.log.Debug("swarmsearch.gossip_send_err", "addr", recipient, "err", err)
+	}
+}
+
+// releaseDeferredGossip re-queues an sn_peers introduction that sendGossip
+// deferred for pacing.
+func (p *Protocol) releaseDeferredGossip(tok PeerToken) {
+	p.mu.Lock()
+	if ps := p.peers[tok.Addr()]; ps != nil {
+		ps.gossipDeferred = false
+	}
+	p.mu.Unlock()
+	select {
+	case p.announceCh <- announceReq{token: tok, gossip: true}:
+	default:
 	}
 }
 

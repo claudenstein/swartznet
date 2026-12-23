@@ -400,3 +400,40 @@ func TestResponderStopsAtNegotiatedMaxBytes(t *testing.T) {
 		t.Fatalf("err=%v, want ErrSyncBytesBudgetExceeded", err)
 	}
 }
+
+// Honest burst: many peers joining at once make us gossip to every capable
+// peer once per join. Our own pacing must stay within the limit the receiver
+// applies (snPeersBurst), or the honest sender gets charged and banned.
+func TestSendGossipPacedBelowReceiverLimit(t *testing.T) {
+	p := New(testLog())
+	defer p.Close()
+	rec := &frameRecorder{}
+	p.SetTransport(rec)
+	now := time.Unix(2_000_000, 0)
+	p.now = func() time.Time { return now }
+	tok := injectGossipPeer(p, "8.8.8.8:1")
+	for i := 0; i < 30; i++ {
+		injectGossipPeer(p, "9.9.9."+strconv.Itoa(i+1)+":6881")
+	}
+	for i := 0; i < 30; i++ {
+		p.sendGossip(tok)
+	}
+	if got := len(rec.snPeers()); got > snPeersBurst {
+		t.Fatalf("sent %d sn_peers to one peer in an instant, receiver burst is %d", got, snPeersBurst)
+	}
+	if got := len(rec.snPeers()); got == 0 {
+		t.Fatal("pacing suppressed every frame")
+	}
+	// The deferred request is re-sent by its timer once the bucket refilled.
+	before := len(rec.snPeers())
+	p.mu.Lock()
+	now = now.Add(time.Minute)
+	p.mu.Unlock()
+	deadline := time.Now().Add(6 * time.Second)
+	for len(rec.snPeers()) <= before {
+		if time.Now().After(deadline) {
+			t.Fatal("deferred gossip was never sent")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
