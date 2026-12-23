@@ -107,6 +107,10 @@ type Config struct {
 	// B-tree), or "composite" (dual-write legacy+aggregate, legacy-then-aggregate
 	// dual-read — the zero-data-loss migration mode). Empty is "legacy".
 	LayerDMode string
+	// EndorseTrusted publishes, in each peer_announce, a signed statement that we
+	// vouch for the publishers in the trust list (at most ten). Off by default: it
+	// tells every capable peer whom this node trusts.
+	EndorseTrusted bool
 	// MinIndexerScore is the minimum reputation an indexer must have before
 	// Layer-D lookups query it (SPEC §5.7). Zero (default) disables the gate;
 	// it has no effect without a reputation tracker.

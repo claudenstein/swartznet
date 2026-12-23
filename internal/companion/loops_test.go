@@ -100,6 +100,7 @@ func TestPublisherRefreshNowAndStopIdempotent(t *testing.T) {
 	p := newLoopPublisher(t, put, time.Hour)
 	p.Start()
 	waitSignal(t, put.puts, "the immediate first put")
+	time.Sleep(20 * time.Millisecond) // a Windows clock tick is ~15 ms
 	// MinInterval is 1ns, so the throttle is already open; the trigger is
 	// buffered, so a refresh issued mid-run is never lost.
 	if err := p.RefreshNow(); err != nil {

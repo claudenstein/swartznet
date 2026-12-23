@@ -1,0 +1,139 @@
+package engine
+
+import (
+	"net"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/anacrolix/torrent"
+	"github.com/anacrolix/torrent/metainfo"
+)
+
+// Until a magnet's metadata arrives nobody knows whether the torrent is private
+// (BEP-27), so its connections stay plain BitTorrent: no sn_search in our
+// handshake and no tracking. Once the torrent proves public, the peers that did
+// offer sn_search are reconnected, because the extension can only be offered in
+// the handshake.
+
+// deferredConns holds the state of that rule. Its own lock, taken inside
+// anacrolix callbacks (client lock held), so it must never call into the client.
+type deferredConns struct {
+	mu sync.Mutex
+	// public lists infohashes public by construction whose metadata is not needed:
+	// rendezvous swarms and companion indexes.
+	public map[metainfo.Hash]bool
+	// waiting maps a connection made too early, whose peer offers sn_search, to the
+	// address that peer can be dialed at.
+	waiting map[*torrent.PeerConn]*net.TCPAddr
+}
+
+func newDeferredConns() *deferredConns {
+	return &deferredConns{public: make(map[metainfo.Hash]bool), waiting: make(map[*torrent.PeerConn]*net.TCPAddr)}
+}
+
+func (d *deferredConns) markPublic(ih metainfo.Hash) {
+	d.mu.Lock()
+	d.public[ih] = true
+	d.mu.Unlock()
+}
+
+func (d *deferredConns) unmarkPublic(ih metainfo.Hash) {
+	d.mu.Lock()
+	delete(d.public, ih)
+	d.mu.Unlock()
+}
+
+// mayOffer reports whether pc's torrent is known to be public.
+func (d *deferredConns) mayOffer(pc *torrent.PeerConn) bool {
+	if connPrivate(pc) {
+		return false
+	}
+	t := pc.Torrent()
+	if t == nil {
+		return false
+	}
+	if t.Info() != nil {
+		return true
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.public[t.InfoHash()]
+}
+
+func (d *deferredConns) wait(pc *torrent.PeerConn, addr *net.TCPAddr) {
+	d.mu.Lock()
+	d.waiting[pc] = addr
+	d.mu.Unlock()
+}
+
+func (d *deferredConns) forget(pc *torrent.PeerConn) {
+	d.mu.Lock()
+	delete(d.waiting, pc)
+	d.mu.Unlock()
+}
+
+// take removes and returns the waiting connections of one torrent.
+func (d *deferredConns) take(t *torrent.Torrent) map[*torrent.PeerConn]*net.TCPAddr {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make(map[*torrent.PeerConn]*net.TCPAddr)
+	for pc, addr := range d.waiting {
+		if pc.Torrent() == t {
+			out[pc] = addr
+			delete(d.waiting, pc)
+		}
+	}
+	return out
+}
+
+// redialAddr is where the peer of an established connection can be dialed again,
+// or nil when that is not certain: only if the address we are connected to is the
+// one it listens on. Closing any other connection (a peer behind NAT that dialed
+// us) could lose the peer for good.
+func redialAddr(remote string, listenPort int) *net.TCPAddr {
+	host, portStr, err := net.SplitHostPort(remote)
+	if err != nil {
+		return nil
+	}
+	ip := net.ParseIP(host)
+	port, err := strconv.Atoi(portStr)
+	if ip == nil || err != nil || port == 0 || port != listenPort {
+		return nil
+	}
+	return &net.TCPAddr{IP: ip, Port: port}
+}
+
+// reconnectDeferred reopens h's early connections to sn_search peers, now that
+// its metadata shows a public torrent.
+func (e *Engine) reconnectDeferred(h *Handle) {
+	for pc, addr := range e.deferred.take(h.T) {
+		go e.reconnect(h, pc, addr)
+	}
+}
+
+func (e *Engine) reconnect(h *Handle, pc *torrent.PeerConn, addr *net.TCPAddr) {
+	_ = pc.Close()
+	// anacrolix refuses to dial an address it is still connected to.
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for i := 0; i < 250 && connListed(h.T, pc); i++ {
+		select {
+		case <-e.bgCtx.Done():
+			return
+		case <-h.removed:
+			return
+		case <-tick.C:
+		}
+	}
+	h.T.AddPeers([]torrent.PeerInfo{{Addr: addr, Source: torrent.PeerSourceDirect}})
+}
+
+func connListed(t *torrent.Torrent, pc *torrent.PeerConn) bool {
+	for _, c := range t.PeerConns() {
+		if c == pc {
+			return true
+		}
+	}
+	return false
+}

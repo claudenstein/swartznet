@@ -66,6 +66,18 @@ func (t *peerTracker) remove(addr string, pc *torrent.PeerConn) (last bool) {
 	return false
 }
 
+// has reports whether pc is tracked, i.e. we offered sn_search on it.
+func (t *peerTracker) has(pc *torrent.PeerConn) bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	for _, c := range t.conns[pc.RemoteAddr.String()] {
+		if c == pc {
+			return true
+		}
+	}
+	return false
+}
+
 func (t *peerTracker) get(addr string) *torrent.PeerConn {
 	t.mu.RLock()
 	defer t.mu.RUnlock()

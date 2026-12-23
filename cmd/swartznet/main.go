@@ -102,6 +102,9 @@ Commands:
                        without a running daemon (falls back to it if the index is
                        locked). --signed-by, --swarm, --dht route through the daemon.
   index [<ih> on|off]  Show index stats, or toggle a torrent's indexing.
+  index unmarked       List torrents indexed by an old version whose privacy is
+                       unknown (never shared); settle each one with
+                       index <ih> public|private.
   trust <list|add|remove>
                        Manage the publisher allowlist (offline; no daemon).
   confirm <infohash>   Mark a hit as good (adds it to the known-good filter).
@@ -133,6 +136,13 @@ Flags for 'add':
   --no-dht             Disable the mainline DHT entirely.
   --no-dht-publish     Stay on the DHT but suppress Layer-D keyword publishing
                        under your identity (privacy; leech-only Layer D).
+  --layer-d-mode <m>   How keywords are published on the DHT: legacy (default),
+                       composite (legacy plus the signed Aggregate index) or
+                       aggregatePPMI (Aggregate only). The last two also sync
+                       signed records with other nodes. Experimental.
+  --endorse-trusted    Tell other nodes, signed with your identity, that you vouch
+                       for the first ten publishers in your trust list. Reveals
+                       whom you trust.
   --dht-bootstrap <hp> DHT bootstrap node host:port (repeatable).
   --dht-insecure       Disable BEP-42 node-ID security (testing only; gated).
   --no-rendezvous      Don't join the public rendezvous swarm where sn_search

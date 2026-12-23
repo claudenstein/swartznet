@@ -109,7 +109,7 @@ func TestThreeFreshEndorsersDoNotClearBar(t *testing.T) {
 
 	for i, name := range []string{"sybil-1", "sybil-2", "sybil-3"} {
 		endorser := pubkeyBytes(name)
-		if e.IngestEndorsement(endorser, cand) {
+		if endorse(e, endorser, cand) {
 			t.Fatalf("endorsement %d by a fresh 0.5 endorser must NOT admit", i+1)
 		}
 	}
@@ -132,7 +132,7 @@ func TestStrongEndorsersClearBar(t *testing.T) {
 	for i, name := range []string{"strong-1", "strong-2", "strong-3"} {
 		endorser := pubkeyBytes(name)
 		rep.setScore(endorser, 0.9)
-		admitted := e.IngestEndorsement(endorser, cand)
+		admitted := endorse(e, endorser, cand)
 		// Only the third distinct strong endorsement crosses threshold.
 		if i < 2 && admitted {
 			t.Fatalf("endorsement %d should not yet admit (threshold 3)", i+1)
@@ -160,7 +160,7 @@ func TestSeededEndorserIsStrong(t *testing.T) {
 	for _, name := range []string{"seed-e1", "seed-e2", "seed-e3"} {
 		endorser := pubkeyBytes(name)
 		rep.MarkSeeded(endorser, name)
-		e.IngestEndorsement(endorser, cand)
+		endorse(e, endorser, cand)
 	}
 	if !e.IsAdmitted(cand) {
 		t.Error("candidate with 3 seeded endorsers must be admitted")
@@ -287,7 +287,7 @@ func TestCandidateSourcesDoNotSeed(t *testing.T) {
 
 	endorser := pubkeyBytes("permissive-endorser")
 	endorsed := pubkeyBytes("permissive-endorsed")
-	if !e.IngestEndorsement(endorser, endorsed) {
+	if !endorse(e, endorser, endorsed) {
 		t.Fatal("permissive endorsement admit failed")
 	}
 	if rep.IsSeeded(endorsed) {
@@ -305,7 +305,7 @@ func TestPermissivePolicyAdmitsAll(t *testing.T) {
 	if !e.CandidateFromCrawl(pubkeyBytes("perm-unknown"), true) {
 		t.Error("permissive policy must admit an unknown crawl candidate")
 	}
-	if !e.IngestEndorsement(pubkeyBytes("perm-e"), pubkeyBytes("perm-c")) {
+	if !endorse(e, pubkeyBytes("perm-e"), pubkeyBytes("perm-c")) {
 		t.Error("permissive policy must admit on a single fresh endorsement")
 	}
 	if !e.AdmitAnchor(pubkeyBytes("perm-anchor"), "a") {
@@ -364,10 +364,10 @@ func TestCapRefusalLogged(t *testing.T) {
 		t.Fatalf("NewEngine: %v", err)
 	}
 
-	if !e.IngestEndorsement(pubkeyBytes("e1"), pubkeyBytes("cand-1")) {
+	if !endorse(e, pubkeyBytes("e1"), pubkeyBytes("cand-1")) {
 		t.Fatal("first candidate should admit under permissive policy")
 	}
-	if e.IngestEndorsement(pubkeyBytes("e2"), pubkeyBytes("cand-2")) {
+	if endorse(e, pubkeyBytes("e2"), pubkeyBytes("cand-2")) {
 		t.Fatal("second candidate should be refused at cap=1")
 	}
 	out := buf.String()
@@ -389,7 +389,7 @@ func TestIsPendingBranches(t *testing.T) {
 	admitted := pubkeyBytes("branch-admitted")
 	unknown := pubkeyBytes("branch-unknown")
 
-	e.IngestEndorsement(pubkeyBytes("branch-endorser"), endorsed)
+	endorse(e, pubkeyBytes("branch-endorser"), endorsed)
 	if !e.IsPending(endorsed) {
 		t.Error("endorsed candidate must be pending")
 	}
@@ -415,7 +415,7 @@ func TestPendingCountDedup(t *testing.T) {
 	e := newEngine(t, DefaultPolicy(), newFakeRep())
 	both := pubkeyBytes("endorsed-and-observed")
 
-	e.IngestEndorsement(pubkeyBytes("dedup-endorser"), both)
+	endorse(e, pubkeyBytes("dedup-endorser"), both)
 	e.CandidateFromCrawl(both, true)
 	if got := e.PendingCount(); got != 1 {
 		t.Errorf("PendingCount = %d, want 1 (dedup across endorsement+observed)", got)
@@ -518,5 +518,74 @@ func TestUnknownSourceDenied(t *testing.T) {
 	e := newEngine(t, DefaultPolicy(), newFakeRep())
 	if e.admit(Candidate{Pub: pubkeyBytes("weird"), Source: Source("mystery")}) {
 		t.Error("candidate with an unknown source must be denied")
+	}
+}
+
+// endorse adds cand to what endorser already vouches for and reports whether cand
+// is admitted afterwards.
+func endorse(e *AdmissionEngine, endorser, cand [32]byte) bool {
+	e.state.mu.Lock()
+	old := e.state.statements[endorser]
+	e.state.mu.Unlock()
+	e.IngestEndorsements(endorser, old.at+1, append(append([][32]byte(nil), old.cands...), cand))
+	return e.IsAdmitted(cand)
+}
+
+// A statement replaces the previous one: a withdrawn vote stops counting, and
+// replaying the old statement does not bring it back.
+func TestEndorsementWithdrawnAndReplayed(t *testing.T) {
+	rep := newFakeRep()
+	e := newEngine(t, DefaultPolicy(), rep)
+	cand := pubkeyBytes("cand")
+	var es [3][32]byte
+	for i := range es {
+		es[i] = pubkeyBytes("strong" + string(rune('a'+i)))
+		rep.setScore(es[i], 0.9)
+	}
+	e.IngestEndorsements(es[0], 10, [][32]byte{cand})
+	e.IngestEndorsements(es[1], 10, [][32]byte{cand})
+	e.IngestEndorsements(es[0], 20, nil)              // withdrawn
+	e.IngestEndorsements(es[0], 10, [][32]byte{cand}) // replay
+	e.IngestEndorsements(es[0], 20, [][32]byte{cand}) // same date: also a replay
+	if got := e.IngestEndorsements(es[2], 10, [][32]byte{cand}); len(got) != 0 || e.IsAdmitted(cand) {
+		t.Fatal("a withdrawn endorsement still counted")
+	}
+	if got := e.IngestEndorsements(es[0], 21, [][32]byte{cand}); len(got) != 1 || got[0] != cand {
+		t.Fatalf("admitted = %v, want the candidate", got)
+	}
+}
+
+// Free keys cannot grow the state without bound, nor keep a strong endorser out.
+func TestEndorsementStateBounded(t *testing.T) {
+	rep := newFakeRep()
+	e := newEngine(t, DefaultPolicy(), rep)
+	key := func(kind byte, n int) (k [32]byte) { k[0], k[1], k[2], k[3] = kind, byte(n), byte(n>>8), 1; return k }
+	for i := 0; i < MaxEndorsers+500; i++ {
+		var many [][32]byte
+		for j := 0; j < 30; j++ {
+			many = append(many, key(byte(100+j), i))
+		}
+		e.IngestEndorsements(key(1, i), 1, many)
+		e.CandidateFromCrawl(key(2, i), true)
+	}
+	if n := len(e.state.statements); n != MaxEndorsers {
+		t.Fatalf("%d endorsers stored, want %d", n, MaxEndorsers)
+	}
+	if n := len(e.state.endorsements); n > MaxEndorsers*MaxEndorsedPerEndorser {
+		t.Fatalf("%d candidates stored", n)
+	}
+	if n := len(e.state.observed); n != MaxObserved {
+		t.Fatalf("%d observed stored, want %d", n, MaxObserved)
+	}
+	cand := key(3, 0)
+	for i := 0; i < 3; i++ {
+		rep.setScore(key(4, i), 0.9)
+		e.IngestEndorsements(key(4, i), 1, [][32]byte{cand})
+	}
+	if !e.IsAdmitted(cand) {
+		t.Fatal("strong endorsers found no room in a table full of weak ones")
+	}
+	if n := len(e.state.statements); n != MaxEndorsers {
+		t.Fatalf("%d endorsers stored after eviction", n)
 	}
 }

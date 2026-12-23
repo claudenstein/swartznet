@@ -113,6 +113,8 @@ Useful flags:
 | `--api-addr` | `localhost:7654` | HTTP API address. Empty string disables the API entirely. |
 | `--no-dht` | off | Skip joining the mainline DHT (also disables Layer-D entirely — no publisher, no lookup). |
 | `--no-index` | off | Do not write the added torrent to the local Bleve index. |
+| `--layer-d-mode <m>` | `legacy` | How keywords are published on the DHT: `legacy`, `composite` (legacy plus the signed Aggregate index) or `aggregatePPMI` (Aggregate only). The last two also sync signed records with other nodes. Experimental. |
+| `--endorse-trusted` | off | Tell other nodes, signed with your identity, that you vouch for the first ten publishers in your trust list. Reveals whom you trust. |
 | `--leech-only` | off | Do not upload to peers. Debug only. |
 
 Every command has its own help with a runnable example (`swartznet search --help`,
@@ -153,6 +155,11 @@ swartznet create ./release-build -o release.torrent --sign \
 
 # Toggle indexing for a single torrent (operates against the running daemon)
 swartznet index <infohash> off
+
+# Torrents indexed by an old version have no recorded privacy. You can find them,
+# but they are never shared until you settle each one ("private" is final).
+swartznet index unmarked
+swartznet index <infohash> public
 
 # List or change per-file priorities in a multi-file torrent
 swartznet files <infohash>
@@ -640,6 +647,19 @@ GUI: Right-click any signed torrent in the Downloads tab and
 choose "Trust this publisher" / "Revoke trust for this
 publisher". The "Verify signature..." dialog shows current
 trust status before you decide.
+
+### Letting other nodes vouch for publishers
+
+With `--endorse-trusted` your node tells the nodes it meets which publishers you
+trust, signed with your identity. In the other direction, a node counts an
+endorsement only if it already trusts the endorser: a key in its own trust list or
+in `seeds.json`, or one with an earned reputation. Three such endorsers admit a
+publisher, whose keyword index is then queried in DHT searches. No trusted keys ship
+with SwartzNet. A `seeds.json` next to `trust.json` looks like this:
+
+```json
+{"version": 1, "seeds": [{"pubkey": "<64 hex characters>", "label": "a friend"}]}
+```
 
 ### What "trusted" actually does
 

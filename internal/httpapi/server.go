@@ -54,6 +54,10 @@ type Options struct {
 	// IndexStats reports Bleve index statistics. Nil ⇒ GET /index/stats
 	// answers 503 (the index IS the endpoint's whole purpose).
 	IndexStats func() (IndexStats, error)
+	// UnmarkedTorrents and SetIndexPrivacy settle documents of unknown privacy. Nil
+	// ⇒ 503. SetIndexPrivacy returns ErrNotIndexed or ErrPrivateTorrent.
+	UnmarkedTorrents func() ([]UnmarkedTorrent, error)
+	SetIndexPrivacy  func(infoHash string, private bool) error
 	// LocalDocCount reports the index document count for /status; nil ⇒
 	// local.indexed=false.
 	LocalDocCount func() (uint64, error)

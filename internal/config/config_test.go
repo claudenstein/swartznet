@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -64,6 +65,7 @@ func TestResolveShareRoot(t *testing.T) {
 	t.Run("homeless last resort", func(t *testing.T) {
 		t.Setenv("XDG_DATA_HOME", "")
 		t.Setenv("HOME", "")
+		t.Setenv("USERPROFILE", "")
 		if got := ResolveShareRoot(); got != "./swartznet-state" {
 			t.Fatalf("got %q, want ./swartznet-state", got)
 		}
@@ -120,7 +122,7 @@ func TestValidateCreatesExactlyTwo(t *testing.T) {
 	if err != nil || !st.IsDir() {
 		t.Fatalf("DataDir not created: %v", err)
 	}
-	if st.Mode().Perm()&^0o755 != 0 {
+	if runtime.GOOS != "windows" && st.Mode().Perm()&^0o755 != 0 {
 		t.Errorf("DataDir mode %v exceeds 0755", st.Mode().Perm())
 	}
 	parent, err := os.Stat(filepath.Dir(c.IndexDir))

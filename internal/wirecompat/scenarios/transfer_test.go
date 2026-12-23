@@ -77,7 +77,10 @@ func TestMagnetTransferBetweenTwoEngines(t *testing.T) {
 		return hLeech.T.BytesCompleted() == int64(len(payload))
 	})
 
-	got, err := os.ReadFile(filepath.Join(leech.DataDir, "fixture.bin"))
+	// The bytes are in a moment before the ".part" file gets its final name.
+	final := filepath.Join(leech.DataDir, "fixture.bin")
+	waitFor(t, 5*time.Second, "the finished file", func() bool { _, err := os.Stat(final); return err == nil })
+	got, err := os.ReadFile(final)
 	if err != nil {
 		t.Fatal(err)
 	}

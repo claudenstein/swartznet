@@ -309,3 +309,37 @@ func (a *controllerAdapter) aggregate() httpapi.AggregateStatusResponse {
 	resp.Reconciliation = a.eng.RuntimeFacts().Reconciliation
 	return resp
 }
+
+func (a *controllerAdapter) unmarkedTorrents() ([]httpapi.UnmarkedTorrent, error) {
+	idx := a.eng.Index()
+	if idx == nil {
+		return nil, nil
+	}
+	docs, err := idx.UnmarkedTorrents()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]httpapi.UnmarkedTorrent, 0, len(docs))
+	for _, d := range docs {
+		out = append(out, httpapi.UnmarkedTorrent{InfoHash: d.InfoHash, Name: d.Name, SizeBytes: d.SizeBytes})
+	}
+	return out, nil
+}
+
+func (a *controllerAdapter) setIndexPrivacy(ih string, private bool) error {
+	idx := a.eng.Index()
+	if idx == nil {
+		return httpapi.ErrNotIndexed
+	}
+	if !private && a.eng.IsPrivateTorrent(ih) {
+		return httpapi.ErrPrivateTorrent
+	}
+	err := idx.SetPrivacy(ih, private)
+	switch {
+	case errors.Is(err, indexer.ErrNotIndexed):
+		return httpapi.ErrNotIndexed
+	case errors.Is(err, indexer.ErrPrivateTorrent):
+		return httpapi.ErrPrivateTorrent
+	}
+	return err
+}

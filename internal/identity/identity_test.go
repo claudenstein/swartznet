@@ -237,6 +237,9 @@ func TestLoadOnlyHasNoSideEffects(t *testing.T) {
 }
 
 func TestCreateMakesParent0700(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix permission bits")
+	}
 	tmp := t.TempDir()
 	path := filepath.Join(tmp, "sub", "identity.key")
 	if _, err := Load(path, true); err != nil {
@@ -252,6 +255,9 @@ func TestCreateMakesParent0700(t *testing.T) {
 }
 
 func TestMkdirFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix permission bits")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")
 	}
@@ -284,6 +290,9 @@ func TestParentIsAFile(t *testing.T) {
 }
 
 func TestWriteFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix permission bits")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")
 	}

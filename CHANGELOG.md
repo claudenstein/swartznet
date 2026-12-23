@@ -11,10 +11,21 @@ format follows [Keep a Changelog][kac]; the project follows
 
 ### Added
 
+- Publisher endorsements between nodes: `--endorse-trusted` (off by default) sends a signed list of the publishers you trust. A publisher vouched for by three nodes you already trust (trust list, `seeds.json` or earned reputation) is added to DHT searches. No trusted keys ship with the program.
+- `--layer-d-mode` selects the opt-in Aggregate modes, which no command could reach before.
+- `swartznet index unmarked` lists the torrents an old version indexed without recording whether they are private; `swartznet index <infohash> public|private` settles each one. API: `GET /index/unmarked`, `POST /index/privacy`.
+- Record sync is limited to 10 MiB per hour with each host.
+
 - Aggregate mode (opt-in, off by default): a node now opens record syncs itself, one at a time and at most every 5 minutes per host. In the default mode it still only answers them.
 - Sharing level "Only torrents in common" (`share_local` 1) now works: a peer is answered only about torrents it is connected to us for. Before, every query was refused. Private torrents stay withheld.
 
 ### Fixed — follow-up to the full review (2026-12-23)
+
+- **Files are closed when no longer in use.** Every file of every torrent stayed open until the program ended: on Windows the files of a removed torrent could not be deleted, elsewhere deleting them freed no disk space, and truncating a shared file could crash the node.
+- On Windows, a finished download that something else had open at that moment gets its final name shortly after, instead of staying `.part` until the next start.
+- Privacy: a magnet no longer reveals SwartzNet to its first peers before the metadata says whether the torrent is private. If it is public, those connections are reopened with search enabled.
+- GUI on Windows: creating a torrent from a folder path ending in `/` no longer proposes a file called `.torrent` inside it.
+- The whole test suite now also runs on Windows and macOS.
 
 - **DHT search finds other people's torrents again.** The publisher key a peer announces is now added to the DHT lookup (at most 128 keys, 8 per host). Before, a node only ever asked its own key.
 - Security: a few hosts can no longer hold all 16 sync slots. At the cap, a newcomer takes the oldest slot of the greediest host; sessions opened by peers are also limited to about 10 minutes in total, and per-host limits count an IPv6 /64 as one host.

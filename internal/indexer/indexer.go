@@ -370,6 +370,56 @@ func (i *Index) batchSize() int {
 // index that never returns a short page; hitting the ceiling logs
 // indexer.all_torrent_docs_truncated and truncates rather than spinning.
 func (i *Index) AllTorrentDocs() ([]TorrentDoc, error) {
+	return i.torrentDocsMarked(privateNo)
+}
+
+// UnmarkedTorrents returns the torrent documents written before the private flag
+// existed. They are withheld from the network until SetPrivacy decides (or the
+// torrent is added again).
+func (i *Index) UnmarkedTorrents() ([]TorrentDoc, error) {
+	return i.torrentDocsMarked("")
+}
+
+// ErrNotIndexed: the index has no document for that torrent.
+var ErrNotIndexed = errors.New("indexer: torrent is not in the index")
+
+// ErrPrivateTorrent: a torrent recorded as private can never be made public.
+var ErrPrivateTorrent = errors.New("indexer: torrent is private (BEP-27) and cannot be marked public")
+
+// SetPrivacy records whether an indexed torrent is private. Public to private
+// always works; private to public never does.
+func (i *Index) SetPrivacy(infoHash string, private bool) error {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.bleve == nil {
+		return errors.New("indexer: closed")
+	}
+	id := TorrentDoc{InfoHash: infoHash}.docID()
+	sr := bleve.NewSearchRequestOptions(bleve.NewDocIDQuery([]string{id}), 1, 0, false)
+	sr.Fields = torrentDocFields
+	res, err := i.bleve.Search(sr)
+	if err != nil {
+		return fmt.Errorf("indexer: SetPrivacy: %w", err)
+	}
+	if len(res.Hits) == 0 {
+		return ErrNotIndexed
+	}
+	doc := torrentDocFromFields(res.Hits[0].Fields)
+	if doc.Private && !private {
+		return ErrPrivateTorrent
+	}
+	doc.Private = private
+	return i.bleve.Index(id, doc.toBleve())
+}
+
+// torrentDocFields are the stored fields torrentDocFromFields rebuilds a doc from.
+var torrentDocFields = []string{
+	fieldInfoHash, fieldName, fieldFilePaths, fieldTrackers,
+	fieldSizeBytes, fieldFileCount, fieldAddedAt, fieldSignedBy, fieldPrivate,
+}
+
+// torrentDocsMarked walks every torrent document whose private flag is flag.
+func (i *Index) torrentDocsMarked(flag string) ([]TorrentDoc, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if i.bleve == nil {
@@ -394,10 +444,7 @@ func (i *Index) AllTorrentDocs() ([]TorrentDoc, error) {
 			break
 		}
 		sr := bleve.NewSearchRequestOptions(q, batch, from, false)
-		sr.Fields = []string{
-			fieldInfoHash, fieldName, fieldFilePaths, fieldTrackers,
-			fieldSizeBytes, fieldFileCount, fieldAddedAt, fieldSignedBy, fieldPrivate,
-		}
+		sr.Fields = torrentDocFields
 		res, err := i.bleve.Search(sr)
 		if err != nil {
 			return nil, fmt.Errorf("indexer: AllTorrentDocs: %w", err)
@@ -406,9 +453,7 @@ func (i *Index) AllTorrentDocs() ([]TorrentDoc, error) {
 			break
 		}
 		for _, h := range res.Hits {
-			// Only explicitly-public documents leave the node (the companion
-			// publisher walks this); private and unflagged ones stay local.
-			if v, _ := h.Fields[fieldPrivate].(string); v != privateNo {
+			if v, _ := h.Fields[fieldPrivate].(string); v != flag {
 				continue
 			}
 			out = append(out, torrentDocFromFields(h.Fields))

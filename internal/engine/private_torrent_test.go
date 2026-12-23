@@ -152,7 +152,7 @@ func TestLiveHandleGatesSnSearchEvenWithoutFlag(t *testing.T) {
 	if err := idx.IndexTorrent(indexer.TorrentDoc{InfoHash: h.InfoHashHex(), Name: "legacydoc"}); err != nil {
 		t.Fatal(err)
 	}
-	if !e.isPrivateInfoHash(h.InfoHashHex()) {
+	if !e.IsPrivateTorrent(h.InfoHashHex()) {
 		t.Fatal("live handle not reported private")
 	}
 	s := &indexerSearcher{idx: idx, isPrivate: e.isPrivateInfoHash}

@@ -166,7 +166,9 @@ func (dl *downloadsTab) showCreateDialog() {
 // (its cleaned value plus ".torrent"), or "" for an empty source. Trailing path
 // separators are trimmed so a folder like "/a/b/" maps to "/a/b.torrent".
 func deriveTorrentPath(source string) string {
-	src := strings.TrimRight(strings.TrimSpace(source), string(filepath.Separator))
+	src := strings.TrimRightFunc(strings.TrimSpace(source), func(r rune) bool {
+		return r < 0x80 && os.IsPathSeparator(uint8(r)) // Windows also accepts "/"
+	})
 	if src == "" {
 		return ""
 	}

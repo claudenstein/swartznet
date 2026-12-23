@@ -522,15 +522,13 @@ Codes:
 
 ```
 {
-  "msg_type": 3,
-  "peers": [
-    {"ip": <4|16 bytes>, "port": <u16>, "cap": "L1F1C0P0", "pk": <32-byte pubkey or absent>},
-    ...
-  ]
+  "msg_type": 3, "v": 1, "services": <bitfield>,
+  "pk": <own publisher key, optional>,
+  "endorsed": [<publisher key>, ...], "endorsed_at": <unix s>, "endorsed_sig": <64 bytes>
 }
 ```
 
-This is the gossip primitive for §4.3's "gossip-discovered indexer pubkeys." Whenever a peer connects a new `sn_search`-capable peer, it may opt to push an announcement to peers it's already talking to. Rate limit: at most one `peer_announce` per connection per 10 minutes, at most 20 entries per message. Modelled on BEP-11 PEX.
+Each side announces itself once per connection: capabilities, publisher key (which feeds §4.3's lookup set) and, if the user opted in, a signed list of publishers it vouches for. Normative format and checks: `docs/06-bep-sn_search-draft.md`. (The original design carried addresses of other peers here; `sn_peers`, `docs/13`, does that now.)
 
 ### 5.3 Ranking
 

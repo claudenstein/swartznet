@@ -413,6 +413,25 @@ type CapabilitiesPatch struct {
 	ContentHits *bool `json:"content_hits"`
 }
 
+// UnmarkedTorrent is an indexed torrent whose privacy is unknown (indexed by an
+// older version): it is found locally but never shared.
+type UnmarkedTorrent struct {
+	InfoHash  string `json:"infohash"`
+	Name      string `json:"name"`
+	SizeBytes int64  `json:"size_bytes"`
+}
+
+// UnmarkedResponse is the GET /index/unmarked document.
+type UnmarkedResponse struct {
+	Torrents []UnmarkedTorrent `json:"torrents"`
+}
+
+// PrivacyRequest is the POST /index/privacy body. Private is required.
+type PrivacyRequest struct {
+	InfoHash string `json:"infohash"`
+	Private  *bool  `json:"private"`
+}
+
 // IndexStats is the GET /index/stats document.
 type IndexStats struct {
 	DirBytes        int64   `json:"dir_bytes"`

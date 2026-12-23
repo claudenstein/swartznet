@@ -10,6 +10,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	_ "github.com/swartznet/swartznet/internal/classicio" // before anacrolix/torrent/storage
 	"log/slog"
 	"math"
 	"sync"
@@ -112,6 +113,7 @@ type Engine struct {
 	// tracks addr→conn for the token-gated sender.
 	swarm      *swarmsearch.Protocol
 	swarmPeers *peerTracker
+	deferred   *deferredConns // connections made before a torrent is known public
 
 	// recCache holds signed keyword records for Aggregate reconciliation
 	// (Slice 8); the signer mints one per torrent name-keyword on GotInfo.
@@ -227,12 +229,16 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*Engine, err
 	swarm.SetRecordSource(recCache)
 	swarm.SetRecordSink(recCache)
 
+	deferred := newDeferredConns()
+	// Set once the engine exists; the callbacks only run after a torrent is added.
+	onLateDeferred := func(metainfo.Hash) {}
+
 	// PeerConnAdded: advertise sn_search in OUR outbound m dict + record the
 	// conn. A vanilla peer just sees an ignorable name it does not list back.
 	tc.Callbacks.PeerConnAdded = append(tc.Callbacks.PeerConnAdded, func(pc *torrent.PeerConn) {
 		// BEP-27: a private torrent's peers never learn we speak sn_search and are
-		// never registered for gossip.
-		if connPrivate(pc) {
+		// never registered for gossip. The same while we cannot tell (deferred.go).
+		if !deferred.mayOffer(pc) {
 			return
 		}
 		pc.LocalLtepProtocolMap.AddUserProtocol(extName)
@@ -244,10 +250,18 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*Engine, err
 	// (present with a non-zero id). This is the ONLY place a PeerToken is
 	// minted — from the m dict, never from a peer_announce.
 	tc.Callbacks.ReadExtendedHandshake = func(pc *torrent.PeerConn, hs *pp.ExtendedHandshakeMessage) {
-		if connPrivate(pc) {
+		id := hs.M[extName]
+		if !peers.has(pc) {
+			if addr := redialAddr(pc.RemoteAddr.String(), hs.Port); id != 0 && addr != nil && !connPrivate(pc) {
+				deferred.wait(pc, addr)
+				// Metadata that arrived between the two callbacks: autoIndex may already
+				// have collected the waiting connections.
+				if t := pc.Torrent(); t != nil && t.Info() != nil {
+					onLateDeferred(t.InfoHash())
+				}
+			}
 			return
 		}
-		id := hs.M[extName]
 		swarm.OnRemoteHandshake(pc.RemoteAddr.String(), id != 0, int(id))
 	}
 	// PeerConnReadExtensionMessage: dispatch inbound sn_search frames OFF the
@@ -276,6 +290,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*Engine, err
 		})
 	tc.Callbacks.PeerConnClosed = func(pc *torrent.PeerConn) {
 		addr := pc.RemoteAddr.String()
+		deferred.forget(pc)
 		// Ref-counted: two torrents can share one peer address. Only the LAST
 		// live conn for an address tears down the swarmsearch peer state —
 		// otherwise closing one torrent's conn would wipe sn_search support,
@@ -314,7 +329,15 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*Engine, err
 		},
 		swarm:      swarm,
 		swarmPeers: peers,
+		deferred:   deferred,
 		recCache:   recCache,
+	}
+	onLateDeferred = func(ih metainfo.Hash) { // called with the client lock held
+		go func() {
+			if h, err := e.HandleByInfoHash(ih); err == nil {
+				e.reconnectDeferred(h)
+			}
+		}()
 	}
 	// Feed the single mask producer to the outbound peer_announce + inbound
 	// scope decisions (Slice 6's Announced, live).

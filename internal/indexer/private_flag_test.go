@@ -1,8 +1,11 @@
 package indexer
 
 import (
+	"errors"
 	"path/filepath"
+	"reflect"
 	"testing"
+	"time"
 )
 
 func openTmp(t *testing.T) *Index {
@@ -13,6 +16,51 @@ func openTmp(t *testing.T) *Index {
 	}
 	t.Cleanup(func() { _ = idx.Close() })
 	return idx
+}
+
+// Only an unmarked document can be made public; the choice keeps every other
+// field, and a private one stays private.
+func TestSetPrivacy(t *testing.T) {
+	idx := openTmp(t)
+	old := TorrentDoc{InfoHash: ihOld, Name: "ancientone", FilePaths: []string{"a/b.txt", "c.txt"}, SizeBytes: 77, FileCount: 2, AddedAt: time.Unix(1_700_000_000, 0).UTC()}
+	m := old.toBleve()
+	delete(m, fieldPrivate)
+	if err := idx.bleve.Index(old.docID(), m); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []TorrentDoc{{InfoHash: ihPriv, Name: "secretone", Private: true}, {InfoHash: ihPub, Name: "openone"}} {
+		if err := idx.IndexTorrent(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := idx.UnmarkedTorrents()
+	if err != nil || len(list) != 1 || list[0].InfoHash != ihOld {
+		t.Fatalf("unmarked = %+v, %v", list, err)
+	}
+	if err := idx.SetPrivacy(ihPriv, false); !errors.Is(err, ErrPrivateTorrent) || idx.IsShareable(ihPriv) {
+		t.Fatalf("a private torrent was made public: %v", err)
+	}
+	if err := idx.SetPrivacy("4444444444444444444444444444444444444444", false); !errors.Is(err, ErrNotIndexed) {
+		t.Fatalf("absent torrent: %v", err)
+	}
+	if err := idx.SetPrivacy(ihOld, false); err != nil || !idx.IsShareable(ihOld) {
+		t.Fatalf("marking public: %v", err)
+	}
+	docs, err := idx.AllTorrentDocs()
+	if err != nil || len(docs) != 2 {
+		t.Fatalf("shared docs = %+v, %v", docs, err)
+	}
+	for _, d := range docs {
+		if d.InfoHash == ihOld && !reflect.DeepEqual(d, old) {
+			t.Errorf("fields changed: %+v, want %+v", d, old)
+		}
+	}
+	if err := idx.SetPrivacy(ihOld, true); err != nil || idx.IsShareable(ihOld) {
+		t.Fatalf("marking private: %v", err)
+	}
+	if list, _ := idx.UnmarkedTorrents(); len(list) != 0 {
+		t.Fatalf("still unmarked: %+v", list)
+	}
 }
 
 const (

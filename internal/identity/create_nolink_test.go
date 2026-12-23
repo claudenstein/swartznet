@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -26,7 +27,7 @@ func TestCreateWithoutHardLinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Mode().Perm() != KeyFilePerms {
+	if runtime.GOOS != "windows" && st.Mode().Perm() != KeyFilePerms {
 		t.Fatalf("mode %v", st.Mode().Perm())
 	}
 	linkFile = old

@@ -35,6 +35,9 @@ func (e *Engine) AddRendezvous(hash metainfo.Hash, community bool) (*Handle, err
 		e.mu.Unlock()
 		return nil, fmt.Errorf("engine: closed")
 	}
+	if _, known := e.handles[hash]; !known {
+		e.deferred.markPublic(hash) // before the add: connections can start at once
+	}
 	t, _ := e.client.AddTorrentInfoHash(hash)
 	h, existed := e.registerLockedRendezvous(t, community)
 	e.mu.Unlock()
@@ -69,6 +72,7 @@ func (e *Engine) RemoveRendezvous(hash metainfo.Hash) error {
 	h.pieceSub.Close()
 	h.fileSub.Close()
 	h.T.Drop()
+	e.deferred.unmarkPublic(hash)
 	return nil
 }
 

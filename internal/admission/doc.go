@@ -23,8 +23,7 @@
 // law.
 //
 // Slice 5 lands the engine, the deny-by-default policy, and the
-// count accessors. The live feeder channels (anchor PPMI fetch,
-// BEP-51 crawl, endorsement gossip) arrive in Slice 12; the public
-// ingest methods (AdmitAnchor, CandidateFromCrawl, IngestEndorsement)
-// are shaped now so Slice 12 wires channels without re-architecting.
+// count accessors. The daemon feeds it: seeds.json entries through
+// AdmitAnchor, publishers seen in synced records through CandidateFromCrawl,
+// and signed peer_announce endorsements through IngestEndorsements.
 package admission

@@ -303,9 +303,31 @@ Defined reject codes:
 {
   "msg_type":  3,
   "v":         <int, this peer's ProtocolVersion>,
-  "services":  <int, this peer's ServiceBits as a uint64>
+  "services":  <int, this peer's ServiceBits as a uint64>,
+  "pk":           <32 bytes, optional: this peer's publisher key>,
+  "endorsed":     <list of 32-byte publisher keys, optional, at most 10>,
+  "endorsed_at":  <int, unix seconds, present with endorsed_sig>,
+  "endorsed_sig": <64 bytes, ed25519 by pk over the statement below>
 }
 ```
+
+`endorsed` is a signed statement: "I, `pk`, vouch for these publishers". The
+signed bytes are
+
+```
+"SN-ENDORSE-V1|" || pk (32) || endorsed_at (8, little-endian) || endorsed keys (32 each, in order)
+```
+
+A receiver MUST ignore an `endorsed` list without a signature (older peers send
+none, and `pk` alone proves nothing) and MUST NOT penalise it. A signature that
+does not verify is misbehaviour (`ScoreBadRecordSig`). A statement dated more
+than 30 days in the past or 1 day in the future is ignored without penalty,
+since clocks drift. A newer statement by the same key replaces the previous one
+completely, so leaving a key out withdraws it, and an old statement cannot be
+replayed over a newer one. What a receiver does with valid endorsements is local
+policy: the reference implementation counts only endorsers it already trusts
+(three of them admit a publisher). Sending the list reveals whom its author
+trusts, so it is off by default (`--endorse-trusted`).
 
 `peer_announce` is the per-direction announcement of a peer's
 own protocol version and capability bitfield. Each side of the
@@ -374,6 +396,20 @@ reference implementation itself sends:
   two more than the newcomer. The evicted peer gets `sync_end` `aborted`,
   uncharged, and MAY retry. A peer-opened session older than 10 minutes in
   total, however active, is reaped when the next sync frame arrives.
+
+- Record sync volume: 10 MiB per hour and per IP (IPv6: per /64), counting the
+  sync frames of both directions, whoever opened the session. A `sync_begin`
+  over the limit gets `sync_end` `limit_exceeded`; a session that runs out
+  midway ends the same way. Neither is charged. The side that receives it keeps
+  the records it already has and treats the sync as partial.
+
+When the extension is offered: an implementation MUST NOT offer `sn_search` on a
+torrent before it knows that the torrent is not private (BEP-27). A magnet has no
+metadata yet, so its first connections carry no `sn_search`. BEP-10 lets a peer
+offer an extension only in its first handshake, so once the metadata shows a
+public torrent the reference implementation closes and redials the connections
+whose peer had offered `sn_search`. It can redial only a peer that listens on the
+port it connected from; other peers get the extension on their next connection.
 
 Frames are dispatched one goroutine each, so a feature frame (`sn_peers`,
 sync) can be processed before the `peer_announce` that enables it. A peer

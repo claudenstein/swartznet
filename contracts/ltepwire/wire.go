@@ -153,6 +153,11 @@ type PeerAnnounce struct {
 	Services uint64   `bencode:"services,omitempty"`
 	Pk       []byte   `bencode:"pk,omitempty"`
 	Endorsed [][]byte `bencode:"endorsed,omitempty"`
+	// EndorsedAt (Unix seconds) and EndorsedSig authenticate Endorsed as a
+	// statement of Pk, see SignEndorsements. A receiver MUST ignore a list without
+	// a valid signature; older nodes ignore both keys.
+	EndorsedAt  int64  `bencode:"endorsed_at,omitempty"`
+	EndorsedSig []byte `bencode:"endorsed_sig,omitempty"`
 }
 
 // CompactAddr is one peer endpoint carried in an sn_peers frame. IP is 4 bytes

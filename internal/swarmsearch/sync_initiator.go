@@ -111,6 +111,9 @@ func (p *Protocol) nextSyncPeer(hosts map[string]*syncHostState, now time.Time, 
 	var due []string
 	for addr, ps := range p.peers {
 		if ps.Supported && ps.announced && ps.token.valid() && ps.Services.Has(ltepwire.BitSetReconciliation) {
+			if !p.syncBytes.take(netGroup(addr), p.now(), 0) {
+				continue // hourly volume with this host is spent
+			}
 			if st := hosts[netGroup(addr)]; !provenOnly || (st != nil && st.ok) {
 				due = append(due, addr)
 			}
@@ -154,6 +157,9 @@ func (p *Protocol) SyncWithPeer(ctx context.Context, addr string, filter ltepwir
 		if p.lookupSyncSession(addr, sess.TxID()) != sess {
 			if sess.Settled() {
 				return sess.Partial(), nil
+			}
+			if sess.EndStatus() == ltepwire.SyncStatusLimitExceeded {
+				return true, nil // some records came through; ask for less next time
 			}
 			return false, ErrSyncEnded
 		}

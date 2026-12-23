@@ -61,9 +61,10 @@ type SyncSession struct {
 	bytesIn    int
 	bytesOut   int
 	recordsIn  int
-	needSent   bool // initiator: sync_need went out
-	needed     int  // ids it asked for
-	answered   int  // ids answered so far (records + missing)
+	endStatus  string // status of the peer's sync_end, "" until it arrives
+	needSent   bool   // initiator: sync_need went out
+	needed     int    // ids it asked for
+	answered   int    // ids answered so far (records + missing)
 
 	// pendingSymbols buffers out-of-order symbol batches by their stream index
 	// so the async per-frame dispatch (goroutine per inbound frame) does not
@@ -497,7 +498,15 @@ func (s *SyncSession) ApplyEnd(m ltepwire.SyncEnd) error {
 		return ErrSyncTxID
 	}
 	s.phase = PhaseEnded
+	s.endStatus = m.Status
 	return nil
+}
+
+// EndStatus is the status of the peer's sync_end ("" before it arrives).
+func (s *SyncSession) EndStatus() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.endStatus
 }
 
 func toWireRecord(r LocalRecord) ltepwire.SyncRecord {

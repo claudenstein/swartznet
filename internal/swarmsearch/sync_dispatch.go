@@ -14,6 +14,7 @@ const (
 	SyncSessionStaleAfter  = 2 * time.Minute
 	SyncSessionMaxAge      = 10 * time.Minute
 	syncPumpPacing         = 2 * time.Millisecond
+	syncEndGrace           = time.Second
 )
 
 // SetRecordSource / SetRecordSink / SetPublisherObserver install the record
@@ -353,6 +354,11 @@ func (p *Protocol) onSyncBegin(peerAddr string, payload []byte) {
 		p.sendSyncAborted(peerAddr, m.TxID)
 		return
 	}
+	// Hourly volume spent: refuse uncharged, the peer cannot know our count.
+	if !p.syncBytes.take(netGroup(peerAddr), p.now(), 0) {
+		p.sendSyncAborted(peerAddr, m.TxID)
+		return
+	}
 	// Global cap on live sessions, checked BEFORE the (O(records)) snapshot: the
 	// per-peer cap alone lets many peers each hold sessions that burn CPU. Not
 	// charged: it is our capacity, not the peer's fault.
@@ -497,7 +503,16 @@ func (p *Protocol) onSyncNeed(peerAddr string, payload []byte, reply ReplyFunc) 
 	// records. A single BuildRecordsFrame(>cap) returns ErrSyncTooLarge and the
 	// old code silently sent NOTHING — reconciling zero records while still
 	// reporting convergence. Split into ≤cap-record frames so all records ship.
-	p.sendRecordsChunked(sess, found, missing, send)
+	if !p.sendRecordsChunked(peerAddr, sess, found, missing, send) {
+		// Out of budget midway: end the session, or the peer would wait for the rest
+		// until its timeout. Delayed because the receiver dispatches frames
+		// concurrently, and an end overtaking the records would discard them.
+		time.AfterFunc(syncEndGrace, func() {
+			if p.lookupSyncSession(peerAddr, sess.txid) == sess {
+				p.endWithError(peerAddr, sess, ErrSyncBytesBudgetExceeded)
+			}
+		})
+	}
 }
 
 // sendRecordsChunked builds + sends `found` as one or more sync_records frames,
@@ -505,7 +520,8 @@ func (p *Protocol) onSyncNeed(peerAddr string, payload []byte, reply ReplyFunc) 
 // transfers ALL records instead of none. `missing` rides the final frame; at
 // least one frame is always sent (so `missing` and the phase transition ship
 // even with zero records). Each frame is ingested independently by the receiver.
-func (p *Protocol) sendRecordsChunked(sess *SyncSession, found []LocalRecord, missing [][32]byte, send func([]byte)) {
+// Returns false when a byte budget stopped it before the end.
+func (p *Protocol) sendRecordsChunked(peerAddr string, sess *SyncSession, found []LocalRecord, missing [][32]byte, send func([]byte)) bool {
 	chunkMax := ltepwire.MaxRecordsPerMessage
 	n := len(found)
 	for start := 0; start == 0 || start < n; start += chunkMax {
@@ -517,19 +533,32 @@ func (p *Protocol) sendRecordsChunked(sess *SyncSession, found []LocalRecord, mi
 		if end >= n { // the last (or only) frame carries `missing`
 			miss = missing
 		}
+		if !p.syncBytes.take(netGroup(peerAddr), p.now(), recordsVolume(found[start:end], len(miss))) {
+			return false
+		}
 		frame, err := sess.BuildRecordsFrame(found[start:end], miss)
 		if err != nil {
-			return
+			return false
 		}
 		wire, err := ltepwire.EncodeSyncRecords(frame)
 		if err != nil {
-			return
+			return false
 		}
 		send(wire)
 		if n == 0 {
-			return
+			return true
 		}
 	}
+	return true
+}
+
+// recordsVolume is what a sync_records frame counts against the budgets.
+func recordsVolume(recs []LocalRecord, missing int) int {
+	n := 32 * missing
+	for _, r := range recs {
+		n += syncRecordWireSize(r)
+	}
+	return n
 }
 
 func (p *Protocol) onSyncRecords(peerAddr string, payload []byte) {
@@ -548,6 +577,10 @@ func (p *Protocol) onSyncRecords(peerAddr string, payload []byte) {
 	recs, err := sess.ApplyRecords(m)
 	if err != nil {
 		p.endWithError(peerAddr, sess, err)
+		return
+	}
+	if !p.syncBytes.take(netGroup(peerAddr), p.now(), recordsVolume(recs, len(m.Missing))) {
+		p.endWithError(peerAddr, sess, ErrSyncBytesBudgetExceeded)
 		return
 	}
 	p.ingestSyncRecords(peerAddr, recs)
@@ -583,7 +616,7 @@ func (p *Protocol) initiatorConverge(peerAddr string, sess *SyncSession) {
 	if push := sess.RemovedRecords(); len(push) > 0 {
 		// Chunk the proactive push too — the same >MaxRecordsPerMessage silent
 		// drop applied here (initiatorConverge line dropped the whole push).
-		p.sendRecordsChunked(sess, push, nil, func(wire []byte) { p.sendVia(tok, wire) })
+		p.sendRecordsChunked(peerAddr, sess, push, nil, func(wire []byte) { p.sendVia(tok, wire) })
 	}
 }
 

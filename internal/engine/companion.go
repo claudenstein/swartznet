@@ -124,6 +124,7 @@ func (e *Engine) DropCompanionTorrent(ih [20]byte) error {
 	h.pieceSub.Close()
 	h.fileSub.Close()
 	h.T.Drop()
+	e.deferred.unmarkPublic(metainfo.Hash(ih))
 	return nil
 }
 
@@ -144,6 +145,11 @@ func (e *Engine) addCompanionInfoHash(ih metainfo.Hash) (*Handle, error) {
 	// DataDir, where a name such as "session.json" overwrites the node's state.
 	spec := &torrent.TorrentSpec{}
 	spec.InfoHash = ih
+	if _, known := e.handles[ih]; !known {
+		// Public: it comes from a public DHT pointer. But a hostile publisher can
+		// point at a torrent the user added as a magnet, so never relabel that one.
+		e.deferred.markPublic(ih)
+	}
 	spec.Storage = storage.NewFileOpts(storage.NewFileClientOpts{
 		ClientBaseDir:   e.companionFetchDir(ih),
 		PieceCompletion: storage.NewMapPieceCompletion(),

@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/swartznet/swartznet/contracts/ltepwire"
 )
@@ -372,18 +373,36 @@ func (p *Protocol) handlePeerAnnounce(addr string, pa ltepwire.PeerAnnounce) {
 	if idxSink != nil {
 		idxSink.NoteGossipIndexer(gotPubkey, netGroup(addr))
 	}
-	if endSink == nil {
+	if endSink != nil {
+		p.noteEndorsements(addr, gotPubkey, pa, endSink)
+	}
+}
+
+// MaxEndorsementAge is how long a signed endorsement list stays valid. It is a
+// transferable statement, so without a limit a withdrawn one could be replayed
+// forever.
+const MaxEndorsementAge = 30 * 24 * time.Hour
+
+// noteEndorsements checks an announce's endorsement list and hands it on. An
+// unsigned list (an older node) is ignored; a wrong signature is charged; a stale
+// or future date is only dropped, since an honest clock can be off.
+func (p *Protocol) noteEndorsements(addr string, endorser [32]byte, pa ltepwire.PeerAnnounce, sink EndorsementSink) {
+	if len(pa.Endorsed) == 0 || len(pa.EndorsedSig) == 0 {
 		return
 	}
-	for _, e := range pa.Endorsed {
-		if len(e) != 32 {
-			continue
-		}
-		var cand [32]byte
-		copy(cand[:], e)
-		if cand == zeroPubkey || cand == gotPubkey { // no self-endorse, no zero
-			continue
-		}
-		endSink.NoteEndorsement(gotPubkey, cand)
+	now := p.now()
+	if pa.EndorsedAt < now.Add(-MaxEndorsementAge).Unix() || pa.EndorsedAt > now.Add(MaxRecordFutureSkew).Unix() {
+		return
 	}
+	if !ltepwire.VerifyEndorsements(pa) {
+		p.ban.Add(addr, ScoreBadRecordSig)
+		return
+	}
+	cands := make([][32]byte, 0, len(pa.Endorsed))
+	for _, e := range pa.Endorsed {
+		if c := [32]byte(e); c != ([32]byte{}) && c != endorser { // no zero key, no self-endorsement
+			cands = append(cands, c)
+		}
+	}
+	sink.NoteEndorsements(endorser, pa.EndorsedAt, cands)
 }

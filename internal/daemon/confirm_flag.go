@@ -81,6 +81,10 @@ func (v reputationView) Score(pub [32]byte) float64 {
 }
 
 func (v reputationView) IsSeeded(pub [32]byte) bool {
+	// The user's own trust list is at least as good a signal as a seed list.
+	if s := v.eng.TrustStore(); s != nil && s.IsTrusted(hex.EncodeToString(pub[:])) {
+		return true
+	}
 	t := v.eng.ReputationTracker()
 	return t != nil && t.IsSeeded(reputation.PubKey(pub))
 }

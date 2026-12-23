@@ -1,6 +1,7 @@
 package web
 
 import (
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,7 +22,7 @@ func TestFragmentRendering(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := `
-import { fragmentParts, decodeEntities } from 'file://` + util + `';
+import { fragmentParts, decodeEntities } from '` + (&url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(util), "/")}).String() + `';
 const parts = fragmentParts("don&#39;t &amp; <mark>x</mark> &lt;b&gt;bold&lt;/b&gt; &quot;q&quot; &#x41;");
 const text = parts.map(p => p.text).join('');
 const marks = parts.filter(p => p.mark).map(p => p.text);

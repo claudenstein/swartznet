@@ -31,6 +31,12 @@ const (
 	// EndorsementThreshold is the number of distinct STRONG endorsers
 	// required to admit an unproven candidate on endorsements alone.
 	EndorsementThreshold = 3
+
+	// MaxEndorsers, MaxEndorsedPerEndorser and MaxObserved bound the pending
+	// state, which strangers feed.
+	MaxEndorsers           = 1024
+	MaxEndorsedPerEndorser = 10
+	MaxObserved            = 1024
 )
 
 // DefaultAnchorPubkeys is the SwartzNet project's trust-anchor pubkey

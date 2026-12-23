@@ -1,6 +1,8 @@
 package swarmsearch
 
 import (
+	"bytes"
+	"crypto/ed25519"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -72,9 +74,11 @@ type Protocol struct {
 	hasPub     bool
 	epoch      uint64 // bumped per (addr) mint so a stale token cannot resolve
 
-	idxSink  IndexerSink
-	endSink  EndorsementSink
-	peerSink PeerSink
+	idxSink IndexerSink
+	endSink EndorsementSink
+	// endSource backs the endorsement list of our own peer_announce.
+	endSource EndorsementSource
+	peerSink  PeerSink
 
 	// Sync (Slice 8): record substrate + reconciliation session registry.
 	recordSource RecordSource
@@ -82,6 +86,7 @@ type Protocol struct {
 	pubObserver  PublisherObserver
 	syncMu       sync.Mutex
 	syncSessions map[string]map[uint32]*SyncSession // (peerAddr, txid)
+	syncBytes    *byteBudget                        // sync_records volume per host per hour
 
 	limiter *rateLimiter
 	// beginLimiter throttles sync_begin per remote IP (not ip:port), so one host
@@ -123,6 +128,7 @@ func New(log *slog.Logger) *Protocol {
 		announceCh:   make(chan announceReq, announceQueueDepth),
 		done:         make(chan struct{}),
 		syncSessions: make(map[string]map[uint32]*SyncSession),
+		syncBytes:    newByteBudget(DefaultSyncBytesPerHour),
 	}
 	go p.announceWorker()
 	return p
@@ -174,8 +180,7 @@ func (p *Protocol) SetPublisherPubkey(pk [32]byte, has bool) {
 }
 
 // SetIndexerSink / SetEndorsementSink install the gossip sinks. The engine wires
-// the first to the Layer-D lookup; the second stays unwired until endorsers are
-// authenticated (see DECISIONS).
+// the first to the Layer-D lookup, the daemon the second to publisher admission.
 func (p *Protocol) SetIndexerSink(s IndexerSink)         { p.mu.Lock(); p.idxSink = s; p.mu.Unlock() }
 func (p *Protocol) SetEndorsementSink(s EndorsementSink) { p.mu.Lock(); p.endSink = s; p.mu.Unlock() }
 
@@ -302,6 +307,7 @@ func (p *Protocol) sendAnnounce(tok PeerToken) {
 	p.mu.Lock()
 	t := p.transport
 	pk, hasPub := p.pubkey, p.hasPub
+	source := p.endSource
 	p.mu.Unlock()
 	if t == nil || !tok.valid() {
 		return
@@ -310,6 +316,9 @@ func (p *Protocol) sendAnnounce(tok PeerToken) {
 	if hasPub {
 		pa.Pk = pk[:]
 	}
+	if source != nil {
+		p.attachEndorsements(&pa, source)
+	}
 	frame, err := ltepwire.EncodePeerAnnounce(pa)
 	if err != nil {
 		p.log.Debug("swarmsearch.announce_encode_err", "err", err)
@@ -317,5 +326,27 @@ func (p *Protocol) sendAnnounce(tok PeerToken) {
 	}
 	if err := t.SendExtension(tok, frame); err != nil {
 		p.log.Debug("swarmsearch.announce_send_err", "addr", tok.Addr(), "err", err)
+	}
+}
+
+// attachEndorsements adds our signed endorsement list to an announce. A node that
+// does not publish announces no key; endorsing is an explicit opt-in to signing as
+// oneself, so the list then brings the key along. A key other than the announced one
+// could not be checked by the receiver, so nothing is attached.
+func (p *Protocol) attachEndorsements(pa *ltepwire.PeerAnnounce, source EndorsementSource) {
+	priv, keys := source()
+	if len(keys) == 0 || len(priv) != ed25519.PrivateKeySize ||
+		(len(pa.Pk) > 0 && !bytes.Equal(priv.Public().(ed25519.PublicKey), pa.Pk)) {
+		return
+	}
+	if len(keys) > ltepwire.MaxEndorsedPerAnnounce {
+		keys = keys[:ltepwire.MaxEndorsedPerAnnounce]
+	}
+	signed := *pa
+	for _, k := range keys {
+		signed.Endorsed = append(signed.Endorsed, append([]byte(nil), k[:]...))
+	}
+	if err := ltepwire.SignEndorsements(&signed, priv, p.now().Unix()); err == nil {
+		*pa = signed
 	}
 }

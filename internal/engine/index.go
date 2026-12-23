@@ -101,6 +101,7 @@ func (e *Engine) autoIndex(h *Handle) {
 		e.writeTorrentDoc(h)
 		return
 	}
+	e.reconnectDeferred(h)
 	// Mint Aggregate records from the torrent name-keywords BEFORE the Layer-L
 	// gate: a signing node contributes to reconciliation even with --no-index
 	// (gated on the signer + cache, not on per-torrent indexing).
@@ -199,6 +200,7 @@ func (e *Engine) ingestFileEvents(h *Handle) {
 			if !ok {
 				return
 			}
+			go e.finishPartFile(h, ev.FileIndex)
 			// A finished file may complete the user's whole selection: the
 			// torrent then stops occupying a queue slot (promoteQueued runs only
 			// on whole-torrent completion otherwise, stranding the queue).
@@ -319,6 +321,9 @@ func (e *Engine) Index() *indexer.Index {
 	idx, _ := e.index()
 	return idx
 }
+
+// IsPrivateTorrent reports whether a torrent in the session is BEP-27 private.
+func (e *Engine) IsPrivateTorrent(ihHex string) bool { return e.isPrivateInfoHash(ihHex) }
 
 // isPrivateInfoHash reports whether a LIVE torrent with this infohash is BEP-27
 // private (the indexer flag covers torrents no longer in the session).

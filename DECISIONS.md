@@ -395,7 +395,7 @@ Each maps a SPEC §7 question to the default the architecture adopts. Full conte
 - Rate limits are sized from our own send rates (peer_announce burst 4, +1/15 s; sn_peers burst 10, +1/2 s; gossip re-broadcast once per connection). Review addition: our sender paces sn_peers per recipient at burst 8, 1 per 2 s and defers the excess, so an honest burst of peer joins stays under the receiver's limit. Excess peer_announce frames are charged ScoreRateLimited; excess sn_peers frames are only dropped, because released v0.9.x nodes do not pace them.
 - Not-yet-announced peers: sn_peers and sync frames before peer_announce are dropped uncharged, because frames are dispatched one goroutine each and order is not preserved.
 - RecordCache has two classes: Add = local, AddForeign = from a peer. Foreign records are evicted first, never displace local ones, and are quota'd per publisher (default cap/10). Ingest accepts T in [now-30d, now+1d]. VerifyPoW enforcement and persistence are not done.
-- Prerequisite of Slice 12: the admission endorser identity is unauthenticated and the endorsements/observed maps are unbounded. Do not wire SetEndorsementSink, nor SetIndexerSink into admission, until the pk is authenticated and the maps are capped. (SetIndexerSink IS wired to the Layer-D lookup, see "Announced publishers" below.)
+- (Done 2026-12-23, see "Signed endorsements".) Prerequisite of Slice 12: the admission endorser identity is unauthenticated and the endorsements/observed maps are unbounded. Do not wire SetEndorsementSink, nor SetIndexerSink into admission, until the pk is authenticated and the maps are capped. (SetIndexerSink IS wired to the Layer-D lookup, see "Announced publishers" below.)
 - RIBLT capacity: the contracts/riblt mapping is frozen. Practical ceiling is about 600-900 differing records in 2000 symbols; SyncSession.Partial() reports an incomplete result.
 
 ## 2026-12-23 Engine, index and CLI review hardening
@@ -449,5 +449,23 @@ Each maps a SPEC §7 question to the default the architecture adopts. Full conte
   shorter window (all, 7 days, 1 day, 1 hour) and widens again once it converges.
 - **T3-8 (txid collision) is solved without a wire change.** The ids of sessions we open are
   random 32-bit numbers instead of a counter, so the two sides practically never pick the same.
-- **Endorser authentication is still open.** It needs a new signed field in
-  `peer_announce` and a curated anchor list, which are protocol and release decisions.
+- **Endorser authentication** was open here; see the next section.
+
+## 2026-12-23 Signed endorsements, sync volume, magnets, open files
+
+- **Endorsements are a signed statement in `peer_announce`** (`endorsed_at`,
+  `endorsed_sig`; additive, old peers ignore them). A statement replaces the previous one
+  of that key, so withdrawal works and replays do not. Kept: 1024 endorsers, 10 keys each.
+- **No anchor keys ship.** Which keys the whole project should trust is the owner's
+  decision. Meanwhile the operator's `seeds.json` and trust list are the trust root.
+- **Sending is opt-in** (`--endorse-trusted`): the list tells everybody whom you trust.
+- **Sync volume, 10 MiB/hour/host**, counts both directions and is never charged as
+  misbehaviour, because the peer cannot know our count. A sync cut by it is partial.
+- **Magnets offer `sn_search` only after the metadata.** Not offering it at all until the
+  next connection would have cut search with the peers of every magnet, hence the redial.
+  Limit: a peer behind NAT that dialed us cannot be redialed; it gets the extension on its
+  next connection.
+- **Unmarked index documents need a decision by the user.** Nothing in the old document says
+  whether the torrent was private, so there is no bulk "mark all public".
+- **anacrolix file storage runs in `classic` mode**, not mmap (`internal/classicio`): mmap
+  never closes a file. `TORRENT_STORAGE_DEFAULT_FILE_IO=mmap` restores it.

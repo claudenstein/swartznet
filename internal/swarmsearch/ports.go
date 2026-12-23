@@ -1,6 +1,9 @@
 package swarmsearch
 
-import "time"
+import (
+	"crypto/ed25519"
+	"time"
+)
 
 // LocalHit mirrors indexer.SearchHit field-for-field so this package answers
 // inbound queries WITHOUT importing internal/indexer (the Layer-L/Layer-S
@@ -47,10 +50,11 @@ type IndexerSink interface {
 	NoteGossipIndexer(pubkey [32]byte, origin string)
 }
 
-// EndorsementSink receives an endorsement (endorser vouches for candidate) from
-// a peer_announce, for bootstrap admission. No-op stub in Slice 7.
+// EndorsementSink receives a peer_announce's endorsement list, only after its
+// signature by the endorser's key and its date were checked. The list replaces
+// whatever that endorser said before.
 type EndorsementSink interface {
-	NoteEndorsement(endorser, candidate [32]byte)
+	NoteEndorsements(endorser [32]byte, at int64, candidates [][32]byte)
 }
 
 // PeerSink receives sn_search-capable peer addresses ("ip:port", already
@@ -83,4 +87,16 @@ func (t PeerToken) valid() bool { return t.addr != "" }
 // address, so a caller physically cannot address a peer that did not advertise.
 type Transport interface {
 	SendExtension(peer PeerToken, frame []byte) error
+}
+
+// EndorsementSource returns the keys this node vouches for (at most
+// ltepwire.MaxEndorsedPerAnnounce) and the key that signs the statement. An empty
+// list sends no statement.
+type EndorsementSource func() (priv ed25519.PrivateKey, endorsed [][32]byte)
+
+// SetEndorsementSource installs what we vouch for in peer_announce (nil: nothing).
+func (p *Protocol) SetEndorsementSource(fn EndorsementSource) {
+	p.mu.Lock()
+	p.endSource = fn
+	p.mu.Unlock()
 }
