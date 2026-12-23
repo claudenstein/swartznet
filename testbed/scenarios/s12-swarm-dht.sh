@@ -97,7 +97,7 @@ fail() { echo "FAIL: $1"; exit 1; }
 pass() { echo "PASS: $1"; }
 
 api_get() {
-    docker exec "$PROBER" curl -sf --max-time 5 "http://$1:7654$2" 2>/dev/null || true
+    docker exec "$PROBER" curl -sf -H "Host: localhost:7654" --max-time 5 "http://$1:7654$2" 2>/dev/null || true
 }
 
 echo "=== S12: Layer-D (DHT keyword index) end-to-end (infohash=$FIXTURE_INFOHASH) ==="
@@ -180,12 +180,12 @@ done
 # out to the DHT — if the DHT table is empty, puts fail silently
 # and LastPublished stays empty.
 any_published() {
-    api_get "$1" "/status" 2>/dev/null | python3 -c "
+    api_get "$1" "/publish" 2>/dev/null | python3 -c "
 import sys, json
 try: d = json.load(sys.stdin)
 except Exception:
     print('no'); sys.exit()
-kws = d.get('publisher', {}).get('keywords', []) or []
+kws = d.get('keywords', []) or []
 for k in kws:
     if k.get('last_published'):
         print('yes'); sys.exit()
@@ -215,8 +215,8 @@ while true; do
     # that never ran, so a broken publisher hung s12 (and `run-testbed.sh all`)
     # forever instead of failing.
     if [ $(( $(date +%s) - start )) -ge "$BUDGET_PUB" ]; then
-        echo "--- seed-1 status ---"
-        api_get seed-1 "/status" | python3 -m json.tool || true
+        echo "--- seed-1 publisher ---"
+        api_get seed-1 "/publish" | python3 -m json.tool || true
         fail "no seed publisher emitted a BEP-44 put within ${BUDGET_PUB}s"
     fi
     sleep 2

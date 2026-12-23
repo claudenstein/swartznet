@@ -23,10 +23,10 @@
 #   scripts/run-testbed.sh s7     # swarm-search fan-out
 #   scripts/run-testbed.sh swarm  # alias for s6+s7 (one compose lifecycle)
 #
-# Ports on localhost (distinct from docker-compose.yml's 17654-6):
-#   17664  seed-1   17667  leech-2
-#   17665  seed-2   17668  leech-3
-#   17666  leech-1  17669  leech-4
+# Ports on localhost (distinct from docker-compose.yml's 27654-6):
+#   27664  seed-1   27667  leech-2
+#   27665  seed-2   27668  leech-3
+#   27666  leech-1  27669  leech-4
 # (The scenarios themselves do not depend on these host ports —
 # they probe the API via `docker exec curl` over the docker bridge.
 # Published ports are kept for manual/GUI inspection.)
@@ -58,7 +58,7 @@ services:
       - NETEM_PROFILE=${NETEM_PROFILE:-}
       - ROLE=seed
     ports:
-      - "127.0.0.1:17664:7654"
+      - "127.0.0.1:27664:7654"
     volumes:
       - ./netem:/netem:ro
       # Override the baked-in 3-KiB testbed fixture with the
@@ -86,7 +86,7 @@ services:
       - NETEM_PROFILE=${NETEM_PROFILE:-}
       - ROLE=seed
     ports:
-      - "127.0.0.1:17665:7654"
+      - "127.0.0.1:27665:7654"
     volumes:
       - ./netem:/netem:ro
       # Override the baked-in 3-KiB testbed fixture with the
@@ -117,7 +117,7 @@ services:
       - NETEM_PROFILE=${NETEM_PROFILE:-}
       - ROLE=leech
     ports:
-      - "127.0.0.1:17666:7654"
+      - "127.0.0.1:27666:7654"
     volumes:
       - ./netem:/netem:ro
       # Override the baked-in 3-KiB testbed fixture with the
@@ -148,7 +148,7 @@ services:
       - NETEM_PROFILE=${NETEM_PROFILE:-}
       - ROLE=leech
     ports:
-      - "127.0.0.1:17667:7654"
+      - "127.0.0.1:27667:7654"
     volumes:
       - ./netem:/netem:ro
       # Override the baked-in 3-KiB testbed fixture with the
@@ -179,7 +179,7 @@ services:
       - NETEM_PROFILE=${NETEM_PROFILE:-}
       - ROLE=leech
     ports:
-      - "127.0.0.1:17668:7654"
+      - "127.0.0.1:27668:7654"
     volumes:
       - ./netem:/netem:ro
       # Override the baked-in 3-KiB testbed fixture with the
@@ -210,7 +210,7 @@ services:
       - NETEM_PROFILE=${NETEM_PROFILE:-}
       - ROLE=leech
     ports:
-      - "127.0.0.1:17669:7654"
+      - "127.0.0.1:27669:7654"
     volumes:
       - ./netem:/netem:ro
       # Override the baked-in 3-KiB testbed fixture with the
@@ -286,7 +286,7 @@ services:
       - NETEM_PROFILE=${NETEM_PROFILE:-}
       - ROLE=leech
     ports:
-      - "127.0.0.1:17670:7654"
+      - "127.0.0.1:27670:7654"
     volumes:
       - ./netem:/netem:ro
       - ./fixture-swarm:/fixture:ro
