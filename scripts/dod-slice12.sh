@@ -10,7 +10,7 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$ROOT/dist/swartznet"
-GO=/usr/local/go/bin/go
+. "$(dirname "${BASH_SOURCE[0]}")/go-env.sh"
 WORK=$(mktemp -d)
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "ok   - $1"; }

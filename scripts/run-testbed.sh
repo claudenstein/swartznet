@@ -79,7 +79,7 @@ COMPOSE_FILE="$TESTBED_DIR/docker-compose.yml"
 COMPOSE_SWARM_FILE="$TESTBED_DIR/docker-compose.swarm.yml"
 COMPOSE_DHT_FILE="$TESTBED_DIR/docker-compose.dht.yml"
 BINARY="$REPO_ROOT/dist/swartznet-testbed-linux-amd64"
-GO="${GO:-/usr/local/go/bin/go}"
+. "$(dirname "${BASH_SOURCE[0]}")/go-env.sh"
 
 # ── Helper utilities ──────────────────────────────────────────────────────────
 

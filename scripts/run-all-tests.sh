@@ -32,7 +32,7 @@
 # Logs go to a fresh mktemp dir (printed at the end; removed when all pass).
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-GO=/usr/local/go/bin/go
+. "$(dirname "${BASH_SOURCE[0]}")/go-env.sh"
 QUICK=0; SERIAL=0; JOBS=4
 while [ $# -gt 0 ]; do
   case "$1" in

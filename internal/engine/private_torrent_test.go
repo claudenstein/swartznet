@@ -194,10 +194,10 @@ func TestPrivateSwarmIsNotAdvertisedOrGossiped(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = lidx.Close() })
 			leech.SetIndex(lidx)
-			mi, root := multiTorrent(t, "swarm"+tc.name, tc.private)
-			if _, err := seed.AddTorrentMetaInfoSeedFrom(mi, root); err != nil {
-				t.Fatal(err)
-			}
+			mi, _ := multiTorrent(t, "swarm"+tc.name, tc.private)
+			// Nobody has the data: once both sides are complete the client drops the
+			// connection, and the checks below would depend on winning that race.
+			addMeta(t, seed, mi)
 			var h *Handle
 			if tc.viaHash {
 				h, err = leech.AddInfoHash(mi.HashInfoBytes())

@@ -6,7 +6,7 @@
 # build-gui.sh and smoke-run. Cumulative with dod-slice0..10.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-GO=/usr/local/go/bin/go
+. "$(dirname "${BASH_SOURCE[0]}")/go-env.sh"
 GUI="$ROOT/dist/swartznet-gui-dev-linux-amd64"
 WORK=$(mktemp -d)
 PASS=0; FAIL=0
@@ -29,7 +29,7 @@ run_go dsearch ./internal/daemon/ 'TestDaemonSearchLocalLayer' \
 # ======================================================================
 # Part 2 — the GUI binary builds + runs + carries the corrected license
 # ======================================================================
-PATH="/usr/local/go/bin:$PATH" bash scripts/build-gui.sh dev >"$WORK/build.log" 2>&1
+bash scripts/build-gui.sh dev >"$WORK/build.log" 2>&1
 [ -x "$GUI" ] && ok "build-gui.sh dev produced an executable GUI binary" || fail "GUI binary missing — $(tail -3 "$WORK/build.log")"
 
 "$GUI" --help >"$WORK/help.txt" 2>&1

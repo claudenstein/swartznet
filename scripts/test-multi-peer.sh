@@ -27,7 +27,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-GO="/usr/local/go/bin/go"
+. "$(dirname "${BASH_SOURCE[0]}")/go-env.sh"
 BIN="${REPO_ROOT}/dist/swartznet"
 TESTDIR="${REPO_ROOT}/tests/torrent-test"
 SRC="${TESTDIR}/source"

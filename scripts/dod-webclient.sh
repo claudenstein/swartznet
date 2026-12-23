@@ -6,7 +6,7 @@
 #      guard, PATCH merge/clamp, plain-text errors) — scripts/smoke-web.sh.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-GO=/usr/local/go/bin/go
+. "$(dirname "${BASH_SOURCE[0]}")/go-env.sh"
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "ok   - $1"; }
 fail() { FAIL=$((FAIL+1)); echo "FAIL - $1"; }

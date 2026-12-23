@@ -8,7 +8,7 @@
 # exactly as .github/workflows/test.yml does). Cumulative with dod-slice0..12.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-GO=/usr/local/go/bin/go
+. "$(dirname "${BASH_SOURCE[0]}")/go-env.sh"
 WORK=$(mktemp -d)
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "ok   - $1"; }
@@ -20,7 +20,7 @@ cd "$ROOT"
 # ======================================================================
 # Part 1 — the CI merge gate is green (gofmt / vet / tidy)
 # ======================================================================
-GFMT=$(/usr/local/go/bin/gofmt -l -s cmd/ internal/ contracts/ 2>/dev/null)
+GFMT=$(gofmt -l -s cmd/ internal/ contracts/ 2>/dev/null)
 [ -z "$GFMT" ] && ok "gofmt -s clean across cmd/ internal/ contracts/" || fail "gofmt would reformat: $GFMT"
 $GO vet ./... >"$WORK/vet.log" 2>&1 && ok "go vet ./... clean (incl. GUI package)" || fail "go vet — $(tail -3 "$WORK/vet.log")"
 cp go.mod "$WORK/go.mod.bak"; cp go.sum "$WORK/go.sum.bak"
