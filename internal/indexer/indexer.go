@@ -209,11 +209,19 @@ func (d TorrentDoc) toBleve() map[string]any {
 	}
 }
 
+// The stored values are deliberately not "0"/"1": an index opened from before
+// the field existed maps it dynamically into the _all field, and a query such
+// as "Apollo 1" would then match every torrent through the marker.
+const (
+	privateYes = "snpriv"
+	privateNo  = "snpub"
+)
+
 func privateFlag(private bool) string {
 	if private {
-		return "1"
+		return privateYes
 	}
-	return "0"
+	return privateNo
 }
 
 // ErrForeignTorrent is returned by IndexTorrent when a PreserveExistingSigner
@@ -241,7 +249,7 @@ func (i *Index) IndexTorrent(doc TorrentDoc) error {
 	}
 	// Sticky privacy: a private torrent can never be re-labelled public by a
 	// later writer that does not know (companion import, older caller).
-	if !doc.Private && i.storedFieldLocked(doc.docID(), fieldPrivate) == "1" {
+	if !doc.Private && i.storedFieldLocked(doc.docID(), fieldPrivate) == privateYes {
 		doc.Private = true
 	}
 	if doc.SignedBy == "" {
@@ -298,7 +306,7 @@ func (i *Index) IsShareable(infoHash string) bool {
 	if i.bleve == nil {
 		return false
 	}
-	return i.storedFieldLocked("t:"+strings.ToLower(infoHash), fieldPrivate) == "0"
+	return i.storedFieldLocked("t:"+strings.ToLower(infoHash), fieldPrivate) == privateNo
 }
 
 // DeleteTorrent removes a torrent document from the index. Not an error
@@ -382,7 +390,7 @@ func (i *Index) AllTorrentDocs() ([]TorrentDoc, error) {
 		for _, h := range res.Hits {
 			// Only explicitly-public documents leave the node (the companion
 			// publisher walks this); private and unflagged ones stay local.
-			if v, _ := h.Fields[fieldPrivate].(string); v != "0" {
+			if v, _ := h.Fields[fieldPrivate].(string); v != privateNo {
 				continue
 			}
 			out = append(out, torrentDocFromFields(h.Fields))
@@ -488,7 +496,7 @@ func torrentDocFromFields(fields map[string]any) TorrentDoc {
 	if v, ok := fields[fieldSignedBy].(string); ok {
 		doc.SignedBy = v
 	}
-	doc.Private = fields[fieldPrivate] == "1"
+	doc.Private = fields[fieldPrivate] == privateYes
 	return doc
 }
 

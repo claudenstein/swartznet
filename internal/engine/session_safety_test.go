@@ -103,3 +103,30 @@ func mustHash(t *testing.T, hexStr string) [20]byte {
 	}
 	return out
 }
+
+// TestMagnetSessionHealsLostCopy: after a restore fell back to the magnet
+// because the torrents/ copy was gone, the entry still NAMES that copy. The
+// metadata upgrade must notice the file is missing and write it again, or the
+// node depends on live peers for the metadata on every restart.
+func TestMagnetSessionHealsLostCopy(t *testing.T) {
+	e := testEngine(t)
+	mi, _ := multiTorrent(t, "healme", false)
+	h := addMeta(t, e, mi)
+	ih := h.InfoHashHex()
+	name := ih + ".torrent"
+	if _, err := e.sess.updateExisting(ih, func(ent *sessionEntry) {
+		ent.AddedVia = "magnet"
+		ent.MagnetURI = "magnet:?xt=urn:btih:" + ih
+		ent.TorrentFile = name
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(e.sess.torrentsDir, name)
+	_ = os.Remove(path)
+
+	e.upgradeMagnetSession(h)
+
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("lost torrents/ copy was not rewritten: %v", err)
+	}
+}

@@ -70,3 +70,25 @@ func TestPrivateFlagIsSticky(t *testing.T) {
 		t.Fatal("a re-index without the flag made a private torrent shareable")
 	}
 }
+
+// The private marker is bookkeeping, not searchable text: a query term such as
+// "1" ("Apollo 1") must not match every torrent through the
+// _all field.
+func TestPrivateFlagNotSearchableText(t *testing.T) {
+	idx := openTmp(t)
+	if err := idx.IndexTorrent(TorrentDoc{InfoHash: ihPriv, Name: "secretone", Private: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := idx.IndexTorrent(TorrentDoc{InfoHash: ihPub, Name: "openone"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{"1", "private", "public", "true", "false"} {
+		r, err := idx.Search(SearchRequest{Query: q})
+		if err != nil {
+			t.Fatalf("query %q: %v", q, err)
+		}
+		if r.Total != 0 {
+			t.Errorf("query %q matched %d torrent(s) through the private marker", q, r.Total)
+		}
+	}
+}

@@ -36,7 +36,7 @@ func (f *fullPageBleve) Search(req *bleve.SearchRequest) (*bleve.SearchResult, e
 		hits[n] = &search.DocumentMatch{
 			Fields: map[string]any{
 				fieldInfoHash: fmt.Sprintf("%040d", req.From+n),
-				fieldPrivate:  "0", // explicitly public, or AllTorrentDocs withholds it
+				fieldPrivate:  privateNo, // explicitly public, or AllTorrentDocs withholds it
 			},
 		}
 	}
