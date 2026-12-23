@@ -238,7 +238,19 @@ the publisher's public key.)
 
 Publishers MUST re-publish every live entry at least once
 every 2 hours (the BEP-44 expiry). The reference
-implementation re-publishes hourly.
+implementation re-publishes hourly, oldest entry first, and
+re-puts every entry on each pass: a per-entry throttle measured
+against the previous put's completion time would let an entry
+skip a pass and lapse past the 2-hour expiry. (Inline publishes of
+a newly added torrent are throttled to one put per entry per
+55 minutes.)
+
+Publishers MUST NOT publish a keyword whose UTF-8 salt exceeds
+64 bytes (BEP-44 cap); such tokens are dropped before the
+8-keyword cap is applied, and searchers apply the same filter
+before choosing the most distinctive query token. A publisher
+that retracts a torrent MUST also discard any publish still
+queued or in flight for it.
 
 Publishers MAY back off the refresh schedule for entries
 that have not changed (same `seq`, same `v`) but MUST NOT

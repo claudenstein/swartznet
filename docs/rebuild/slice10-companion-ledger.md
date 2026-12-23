@@ -147,9 +147,9 @@ func Decode(r io.Reader) (CompanionIndex, error)
 Exact ordered control flow (subscribers MUST call `Decode`, not `json.Unmarshal` directly, "so the version check is enforced consistently"):
 
 1. `gz, err := gzip.NewReader(r)` — on error: `fmt.Errorf("companion: open gzip: %w", err)` → `"companion: open gzip: ..."`. `defer gz.Close()`.
-2. **Decompression safety cap**: `const maxDecompressed = 1 << 30` (**1 GiB**). Read via `io.ReadAll(io.LimitReader(gz, maxDecompressed+1))`.
+2. **Decompression safety cap**: `const maxDecompressed = 256 << 20` (**256 MiB**, lowered from 1 GiB: the decoded object graph is several times the JSON size). Stream-decoded with `json.Decoder` over a cap-enforcing reader (no second full copy).
    - Read error → `fmt.Errorf("companion: read gzip: %w", err)` → `"companion: read gzip: ..."`.
-   - **Over-cap guard**: `if int64(len(body)) > maxDecompressed` → `errors.New("companion: decompressed payload exceeds 1 GiB safety cap")`. This is a **decompression-bomb defense** (LimitReader reads cap+1 so exceeding is detectable). Test `TestDecodeRejectsOversizeDecompressed` gzips `(1<<30)+1` bytes of `"ab"` and asserts the error text contains `"1 GiB"`.
+   - **Over-cap guard**: a stream past the cap errors with `"companion: decompressed payload exceeds safety cap"`. This is a **decompression-bomb defense** (LimitReader reads cap+1 so exceeding is detectable). Test `TestDecodeRejectsOversizeDecompressed` gzips `(1<<30)+1` bytes of `"ab"` and asserts the error text contains `"1 GiB"`.
 3. `json.Unmarshal(body, &out)` → on error: `fmt.Errorf("companion: parse json: %w", err)` → `"companion: parse json: ..."`.
 4. **Format refuse** (this is the *real* "magic" check — a field comparison, not a byte prefix): `if out.Format != "swartznet-content-index"` → `fmt.Errorf("companion: bad format %q, want 'swartznet-content-index'", out.Format)`.
 5. **Version refuse**: `if out.Version != FormatVersion` → `fmt.Errorf("companion: unsupported version %d, this build understands %d", out.Version, FormatVersion)`. With `FormatVersion == 1` a version-2 file yields `"companion: unsupported version 2, this build understands 1"`.
@@ -172,8 +172,8 @@ Recommendation for the rebuild: **do not carry `FormatMagic` forward** unless yo
 
 ### 6. Two distinct size caps — do not conflate
 
-- **1 GiB (`1 << 30`)** — `maxDecompressed` in `Decode`: an **anti-zip-bomb decompression cap** on the *inflated* JSON. Lives in the `model` layer (this section).
-- **≤32 MiB** — the **subscriber fail-closed fetch bound** on the *compressed companion `.torrent`* (exactly 1 file, ≤32 MiB, safe filename). That bound lives in the out-of-scope `subscriber.go`, **not** here. A re-implementation should keep both: 32 MiB gates what the subscriber downloads; 1 GiB gates what `Decode` will inflate in RAM. They are independent bounds at different layers.
+- **256 MiB (`256 << 20`)** — `maxDecompressed` in `Decode`: an **anti-zip-bomb decompression cap** on the *inflated* JSON. Lives in the `model` layer (this section).
+- **≤32 MiB** — the **subscriber fail-closed fetch bound** on the *compressed companion `.torrent`* (exactly 1 file, ≤32 MiB, safe filename). That bound lives in the out-of-scope `subscriber.go`, **not** here. A re-implementation should keep both: 32 MiB gates what the subscriber downloads; 256 MiB gates what `Decode` will inflate in RAM. They are independent bounds at different layers.
 
 ---
 

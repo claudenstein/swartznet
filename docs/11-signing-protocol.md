@@ -201,11 +201,17 @@ A verifier reads a `.torrent` file as follows:
 6. pub  = mi["snet.pubkey"]
 7. sig  = mi["snet.sig"]
 8. if len(pub) != 32 or len(sig) != 64:
-       return ErrBadSignature
+       return error("bad pubkey/sig length")   ; plain error, NEITHER sentinel
 9. pl   = "SN-TORRENT-V1|" || ih
 10. ok = ed25519_verify(pub, pl, sig)
 11. return Signature{pub, sig, ih} if ok else ErrBadSignature
 ```
+
+The outcome taxonomy is deliberately three-way and MUST NOT be
+collapsed: missing fields give `ErrNotSigned`; a wrong-length
+pubkey or signature gives a plain error that is neither sentinel
+(the fields are malformed, not a failed check); `ErrBadSignature`
+is returned only for a genuine cryptographic failure.
 
 `ErrNotSigned` is a benign outcome — most third-party torrents
 will never carry signing fields. `ErrBadSignature` indicates the
@@ -296,12 +302,13 @@ return `ErrBadSignature` (with the option of falling through to
 A complete reference implementation in Go ships in the
 SwartzNet client at `internal/signing/`:
 
-- `signing.go` — `SignBytes`, `VerifyBytes`, `SignFile`,
-  `VerifyFile`, the `Signature` result type, and the
-  `signingPayload` helper that both Sign and Verify call so the
-  exact byte construction is shared by both endpoints.
+- `signing.go` — `signing.Sign` (inject the fields into raw
+  `.torrent` bytes) and `signing.Verify` (extract and check them).
+  Both delegate to `contracts/sign` (`sign.Payload`, `sign.Sign`,
+  `sign.Verify`, the `Signature` result type), so the exact byte
+  construction is shared by both endpoints.
 - `signing_test.go` — round-trip, unsigned-detection,
-  tampered-content, file-on-disk round-trip, hex encoding.
+  tampered-content, and the error taxonomy.
 
 The wider integration spans:
 
@@ -309,10 +316,10 @@ The wider integration spans:
   flag that loads the node's ed25519 identity and signs the
   output.
 - `internal/engine/create.go` — `CreateTorrentOptions.SignWith`
-  field; `CreateTorrentFile` calls `signing.SignBytes` between
+  field; `CreateTorrentFile` calls `signing.Sign` between
   bencode marshal and atomic write.
 - `internal/engine/engine.go` — `Handle.signedBy` populated at
-  add-time via `VerifyFile` for `.torrent` adds; magnet adds
+  add-time via `signing.Verify` for `.torrent` adds; magnet adds
   always leave it empty (no metainfo bytes available before
   ut_metadata fetch).
 - `internal/trust/trust.go` — user-managed publisher trust list
@@ -322,9 +329,9 @@ The wider integration spans:
   `signed_by` per torrent doc; `internal/indexer/indexer.go`
   exposes a `SignedBy` filter on `SearchRequest`.
 
-The reference implementation has 7 unit tests covering
-sign/verify round-trip, error paths, hex encoding, plus engine
-integration tests for the create-and-add flow. All run under
+The reference implementation has unit tests covering
+sign/verify round-trip, error paths and the error taxonomy, plus
+engine integration tests for the create-and-add flow. All run under
 `go test -race`.
 
 ## Security Considerations

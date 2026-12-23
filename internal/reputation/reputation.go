@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -93,6 +94,9 @@ const (
 // concurrent use; Save is atomic via tempfile + rename.
 type Tracker struct {
 	mu sync.RWMutex
+	// saveMu orders concurrent Saves: snapshot+rename under one lock so an
+	// older snapshot never lands over a newer one.
+	saveMu sync.Mutex
 
 	path string
 	// Records is exported (lowercase JSON key "records") so tests
@@ -131,6 +135,20 @@ func LoadOrCreateTracker(path string) (*Tracker, error) {
 	if t.Records == nil {
 		t.Records = make(map[PubKeyHex]*Counters)
 	}
+	// A hand-edited or corrupt file can carry null records or mixed-case keys;
+	// a nil *Counters would panic on first use.
+	clean := make(map[PubKeyHex]*Counters, len(t.Records))
+	for k, r := range t.Records {
+		lk := PubKeyHex(strings.ToLower(string(k)))
+		if r == nil {
+			continue
+		}
+		if _, dup := clean[lk]; dup && lk != k {
+			continue
+		}
+		clean[lk] = r
+	}
+	t.Records = clean
 	t.path = path
 	return t, nil
 }
@@ -138,6 +156,8 @@ func LoadOrCreateTracker(path string) (*Tracker, error) {
 // Save persists the tracker. Atomic via tempfile + rename. No-op
 // for in-memory trackers (empty path). Mode 0600.
 func (t *Tracker) Save() error {
+	t.saveMu.Lock()
+	defer t.saveMu.Unlock()
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	if t.path == "" {
@@ -222,7 +242,7 @@ func (t *Tracker) RecordFlagged(pks ...PubKeyHex) {
 // none exists. Caller must hold t.mu.
 func (t *Tracker) touch(pk PubKeyHex) *Counters {
 	r, ok := t.Records[pk]
-	if !ok {
+	if !ok || r == nil {
 		now := time.Now()
 		r = &Counters{FirstSeen: now, LastUpdated: now}
 		t.Records[pk] = r

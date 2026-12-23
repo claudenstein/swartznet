@@ -65,8 +65,8 @@ func LoadOrCreateManifest(path string) (*Manifest, error) {
 	// Drop JSON-null entries (a hand-edited or truncated file) so the
 	// "every key maps to a non-nil entry" invariant holds.
 	for k, v := range m.Entries {
-		if v == nil {
-			delete(m.Entries, k)
+		if v == nil || len(k) > dhtschema.MaxSaltBytes {
+			delete(m.Entries, k) // null, or an unpublishable (over-cap) keyword
 		}
 	}
 	m.path = path
@@ -99,7 +99,8 @@ func (m *Manifest) Save() error {
 }
 
 // AddHit appends or updates a hit under keyword. A hit with a matching
-// infohash is replaced (so seeders/name stay fresh). AddHit keeps the encoded
+// infohash is replaced and moved to the newest position (so seeders/name stay
+// fresh and it is the last to be evicted). AddHit keeps the encoded
 // entry under MaxValueBytes by evicting the OLDEST hit while the estimated
 // encoded size would exceed the cap — a replacement can be larger than what it
 // displaced, so eviction runs even without a net count change. Returns the hit
@@ -115,17 +116,15 @@ func (m *Manifest) AddHit(keyword string, hit dhtschema.KeywordHit) (int, error)
 		entry = &ManifestEntry{}
 		m.Entries[keyword] = entry
 	}
-	replaced := false
-	for i, h := range entry.Hits {
-		if string(h.IH) == string(hit.IH) {
-			entry.Hits[i] = hit
-			replaced = true
-			break
+	// Move-to-back: a refreshed hit becomes the newest, so front-eviction below
+	// really is least-recently-published and can never drop the hit just added.
+	kept := entry.Hits[:0]
+	for _, h := range entry.Hits {
+		if string(h.IH) != string(hit.IH) {
+			kept = append(kept, h)
 		}
 	}
-	if !replaced {
-		entry.Hits = append(entry.Hits, hit)
-	}
+	entry.Hits = append(kept, hit)
 	// Evict the oldest hits until the value fits — but NEVER drop the last hit.
 	// A single over-cap hit means a pathologically long cached name; truncate the
 	// name to fit rather than leaving an empty list, which would publish a useless

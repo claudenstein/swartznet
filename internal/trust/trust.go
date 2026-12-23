@@ -54,6 +54,10 @@ type Store struct {
 
 	mu      sync.RWMutex
 	entries map[string]Entry // key = lowercase PubKeyHex
+
+	// saveMu serialises snapshot+write+rename so the last file written always
+	// holds the newest state (a stale snapshot can never be renamed over it).
+	saveMu sync.Mutex
 }
 
 // LoadOrCreate reads the trust list from path. A missing file is
@@ -166,6 +170,8 @@ func (s *Store) save() error {
 	if s.path == "" {
 		return nil
 	}
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	list := s.List()
 	body, err := json.MarshalIndent(list, "", "  ")
 	if err != nil {

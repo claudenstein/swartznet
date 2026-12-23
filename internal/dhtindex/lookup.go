@@ -216,7 +216,7 @@ func (l *Lookup) NotePublisherSeen(pubkey [32]byte) {
 // into the DHT. An empty indexer set (or one filtered empty by the reputation
 // cutoff) yields an empty response, not an error.
 func (l *Lookup) Query(ctx context.Context, query string) (*LookupResponse, error) {
-	keyword := token.MostDistinctive(token.Tokenize(query))
+	keyword := token.MostDistinctive(nameKeywords(query))
 	if keyword == "" {
 		return nil, errors.New("dhtindex: query produces no tokens")
 	}
