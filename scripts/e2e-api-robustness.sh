@@ -64,12 +64,15 @@ want "path traversal on /static"      "$(code "$B/static/../server.go")"        
 want "deep bad static path"           "$(code "$B/static/pages/../../etc/passwd")" "400 404"
 
 # --- concurrency: a burst of parallel requests must not race/crash ---
+# Wait for the curls ONLY: a bare `wait` also waits for the daemon ($DP, also a
+# background job of this shell) and never returns.
+BURST=""
 for i in $(seq 1 40); do
-  curl -s "$B/status" >/dev/null 2>&1 &
-  curl -s -X POST -H 'Content-Type: application/json' -d '{"q":"race"}' "$B/search" >/dev/null 2>&1 &
-  curl -s -X PATCH -H 'Content-Type: application/json' -d "{\"upload_bps\":$i}" "$B/config/rate-limit" >/dev/null 2>&1 &
+  curl -s -m 20 "$B/status" >/dev/null 2>&1 & BURST="$BURST $!"
+  curl -s -m 20 -X POST -H 'Content-Type: application/json' -d '{"q":"race"}' "$B/search" >/dev/null 2>&1 & BURST="$BURST $!"
+  curl -s -m 20 -X PATCH -H 'Content-Type: application/json' -d "{\"upload_bps\":$i}" "$B/config/rate-limit" >/dev/null 2>&1 & BURST="$BURST $!"
 done
-wait
+wait $BURST
 ok "survived 120 concurrent status/search/patch requests"
 
 # --- the daemon must still be alive + healthy after all of that ---

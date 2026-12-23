@@ -3,7 +3,7 @@
 # its live HTTP readout — exercised against the real dist/swartznet binary.
 # Cumulative with dod-slice0..5.
 set -u
-ROOT=/home/kartofel/Claude/swartznet
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$ROOT/dist/swartznet"
 WORK=$(mktemp -d)
 PASS=0; FAIL=0

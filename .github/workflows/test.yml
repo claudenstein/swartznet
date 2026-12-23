@@ -5,6 +5,16 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # release.yml calls this workflow so a tag never publishes on untested code.
+  workflow_call:
+  # Nightly: the timing-sensitive scenarios + the binary DoD scripts, which are
+  # too slow/flaky for every push but must not rot unseen.
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -44,6 +54,16 @@ jobs:
       - name: go vet
         run: go vet ./...
 
+      - name: Cross-platform compile (windows, darwin; GUI needs CGo and is built by release.yml)
+        run: |
+          pkgs=$(go list ./... | grep -Ev '/(gui|cmd/swartznet-gui)$|/internal/wirecompat/scenarios(/|$)')
+          for os in windows darwin; do
+            GOOS=$os CGO_ENABLED=0 go build -o /dev/null $pkgs
+          done
+
+      - name: DoD scripts still pin existing tests
+        run: bash scripts/check-dod-test-names.sh
+
       - name: go test -race
         run: |
           # Exclude internal/wirecompat/scenarios — timing-sensitive
@@ -55,3 +75,28 @@ jobs:
           pkgs=$(go list ./... | grep -Ev '/internal/wirecompat/scenarios(/|$)')
           go test -race -count=1 $pkgs
         timeout-minutes: 15
+
+  nightly:
+    name: scenarios + DoD sweep (nightly / manual)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: true
+
+      - name: Install Fyne build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            gcc libgl1-mesa-dev xorg-dev libxkbcommon-dev
+
+      - name: Wire-compat scenarios (real two-engine transfers on loopback)
+        run: go test -race -count=1 ./internal/wirecompat/...
+
+      - name: Whole test environment (builds, DoD slices, web client, e2e)
+        run: bash scripts/run-all-tests.sh --quick

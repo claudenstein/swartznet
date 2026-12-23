@@ -2,15 +2,16 @@
 # Slice 2 Definition-of-Done: add + download + seed, driven against TWO real
 # dist/swartznet binaries on loopback. Cumulative with dod-slice0/1.
 set -u
-BIN=/home/kartofel/Claude/swartznet/dist/swartznet
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BIN="$ROOT/dist/swartznet"
 WORK=$(mktemp -d)
 export XDG_DATA_HOME="$WORK/xdg"
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "ok   - $1"; }
 fail() { FAIL=$((FAIL+1)); echo "FAIL - $1"; }
 # Non-default ports so a stray production daemon can't interfere.
-SEED_BT=42170
-LEECH_BT=42171
+SEED_BT=20170
+LEECH_BT=20171
 
 # --- Build a fixture .torrent with python3 (no 'create' until Slice 3) ------
 SEED_DATA="$WORK/seed-data"

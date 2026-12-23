@@ -6,7 +6,7 @@
 # persistence are driven against the real dist/swartznet binary. Cumulative
 # with dod-slice0..9.
 set -u
-ROOT=/home/kartofel/Claude/swartznet
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$ROOT/dist/swartznet"
 GO=/usr/local/go/bin/go
 WORK=$(mktemp -d)
@@ -19,7 +19,7 @@ trap cleanup EXIT INT TERM
 wait_status() { for i in $(seq 1 100); do curl -s "http://$1/status" >/dev/null 2>&1 && return 0; sleep 0.1; done; return 1; }
 
 cd "$ROOT"
-run_go() { if $GO test -race "$2" -run "$3" -count=1 >"$WORK/$1.log" 2>&1; then ok "$4"; else fail "$4 — $(tail -4 "$WORK/$1.log")"; fi; }
+. "$ROOT/scripts/dod-lib.sh"
 
 # ======================================================================
 # Part 1 — companion logic + the security pipeline + real 2-engine e2e (Go, -race)
