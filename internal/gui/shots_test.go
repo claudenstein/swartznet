@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/test"
 
 	"github.com/swartznet/swartznet/internal/dhtindex"
@@ -71,6 +72,17 @@ func TestScreenshots(t *testing.T) {
 	a.nav.show(pageDownloads)
 	a.dl.confirmRemove()
 	shoot("dialog-remove")
+	a.win.Canvas().Overlays().Top().Hide()
+	p := newFilesPanel(a.daemon.Eng, strings.Repeat("b", 40), nil)
+	p.show([]engine.FileSnapshot{
+		{DisplayPath: "talks/2008-eremo.txt", Length: 18_300, BytesCompleted: 18_300, Progress: 1, Priority: "high"},
+		{Index: 1, DisplayPath: "papers/collected-papers-volume-1.pdf", Length: 88_000_000, BytesCompleted: 31_000_000, Progress: 0.35, Priority: "normal"},
+		{Index: 2, DisplayPath: "video/keynote.mkv", Length: 610_000_000, Priority: "none"},
+	}, nil)
+	d := dialog.NewCustom("Files", "Close", p.content, a.win)
+	d.Resize(fyne.NewSize(760, 520))
+	d.Show()
+	shoot("dialog-files")
 }
 
 // newTestApp builds the whole window over a real daemon with no network.

@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
@@ -254,5 +255,49 @@ func TestHumanDuration(t *testing.T) {
 		if got := humanDuration(in); got != want {
 			t.Errorf("humanDuration(%d) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// Changing a priority must reach the engine for that file only, and rebinding a
+// recycled row to another file must not change anything.
+func TestFilesPanelSetsPriority(t *testing.T) {
+	a := newTestApp(t)
+	eng := a.daemon.Eng
+	_, raw := mustBuildSingleFileTorrent(t, "one.bin", []byte("priorities"))
+	h, err := eng.AddTorrentBytes(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ih := h.InfoHashHex()
+	p := newFilesPanel(eng, ih, func(err error) { t.Error(err) })
+	if len(p.files) != 1 {
+		t.Fatalf("files = %d", len(p.files))
+	}
+	var calls []string
+	row := newFileRow()
+	row.set(engine.FileSnapshot{Priority: "none"}, func(v string) { calls = append(calls, v) })
+	row.set(engine.FileSnapshot{Priority: "high"}, func(v string) { calls = append(calls, v) })
+	if len(calls) != 0 {
+		t.Fatalf("rebinding a row changed priorities: %v", calls)
+	}
+	row.prio.SetSelected("Skip")
+	if len(calls) != 1 || calls[0] != "none" {
+		t.Fatalf("choosing Skip sent %v", calls)
+	}
+
+	p.setAll("none")
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		files, err := eng.TorrentFiles(ih)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if files[0].Priority == "none" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("priority = %q after Skip all", files[0].Priority)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

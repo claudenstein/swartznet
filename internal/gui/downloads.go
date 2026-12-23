@@ -25,6 +25,7 @@ const downloadsPollInterval = time.Second
 // downloadsTab lists torrents (live progress/status/peers) and drives add /
 // pause / resume / remove / indexing-toggle — every action through the engine.
 type downloadsTab struct {
+	ctx      context.Context // ends when the window closes
 	content  fyne.CanvasObject
 	d        *daemon.Daemon
 	list     *widget.List
@@ -39,13 +40,13 @@ type downloadsTab struct {
 	win        func() fyne.Window   // resolves the window for dialogs (nil-safe)
 	onRates    func(down, up int64) // total rates, once per refresh (nil-safe)
 
-	summary                                  *widget.Label
-	toolbar, empty                           *fyne.Container
-	pauseBtn, resumeBtn, indexBtn, removeBtn *widget.Button
+	summary                                            *widget.Label
+	toolbar, empty                                     *fyne.Container
+	pauseBtn, resumeBtn, indexBtn, filesBtn, removeBtn *widget.Button
 }
 
 func newDownloadsTab(ctx context.Context, d *daemon.Daemon) *downloadsTab {
-	dl := &downloadsTab{d: d, selected: -1, summary: mutedLabel("")}
+	dl := &downloadsTab{ctx: ctx, d: d, selected: -1, summary: mutedLabel("")}
 	dl.list = widget.NewList(
 		func() int { return len(dl.snaps) },
 		func() fyne.CanvasObject { return newTorrentRow() },
@@ -70,9 +71,10 @@ func newDownloadsTab(ctx context.Context, d *daemon.Daemon) *downloadsTab {
 	dl.resumeBtn = widget.NewButtonWithIcon("Resume", theme.MediaPlayIcon(), func() { dl.act("resume") })
 	// Index/Unindex parity with the web UI + CLI (`swartznet index <ih> on|off`).
 	dl.indexBtn = widget.NewButtonWithIcon("Index", theme.SearchIcon(), dl.toggleIndexing)
+	dl.filesBtn = widget.NewButtonWithIcon("Files", theme.ListIcon(), dl.showFilesDialog)
 	dl.removeBtn = widget.NewButtonWithIcon("Remove", theme.DeleteIcon(), dl.confirmRemove)
 	dl.toolbar = container.NewBorder(nil, nil, rowOf(addBtn, createBtn),
-		rowOf(dl.pauseBtn, dl.resumeBtn, dl.indexBtn, dl.removeBtn))
+		rowOf(dl.pauseBtn, dl.resumeBtn, dl.filesBtn, dl.indexBtn, dl.removeBtn))
 
 	dl.empty = emptyState(theme.DownloadIcon(), "Nothing here yet",
 		"Add a magnet link or a .torrent file, or share something of your own.", nil)
@@ -281,6 +283,7 @@ func (dl *downloadsTab) updateActions() {
 	setEnabled(dl.pauseBtn, sel != nil && !sel.Paused)
 	setEnabled(dl.resumeBtn, sel != nil && sel.Paused)
 	setEnabled(dl.indexBtn, sel != nil)
+	setEnabled(dl.filesBtn, sel != nil)
 	setEnabled(dl.removeBtn, sel != nil)
 	label := "Index"
 	if sel != nil && sel.Indexing {

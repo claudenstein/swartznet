@@ -23,6 +23,8 @@ format follows [Keep a Changelog][kac]; the project follows
   same teardown guard as the other pages.
 - **Settings:** a mistyped limit was read as 0 and silently removed the limit. All
   fields are now validated before any is applied. Limits are entered in KiB/s.
+- **Files** opens a per-file list with progress and priority (Skip, Normal, High),
+  which docs/08 already described and only the web UI had.
 - **Remove** asks for confirmation. The highlighted row now follows its torrent
   when the list shifts, and buttons are enabled only when they apply.
 - Closing the window hides it at once and stops the node in the background.

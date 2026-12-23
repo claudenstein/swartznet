@@ -361,7 +361,7 @@ the current total download and upload rates):
   - **Downloads** — one row per torrent: state, progress, size,
     peers, indexing progress, publisher, rates and time left.
     Actions: Add torrent (magnet link or `.torrent` file, Ctrl+N),
-    Create torrent, Pause, Resume, Index / Stop indexing, and
+    Create torrent, Pause, Resume, Files, Index / Stop indexing, and
     Remove, which asks first and always keeps the files.
   - **Search** — your own index is always searched; tick
     *Connected peers* (Layer S) or *DHT* (Layer D) to ask the
@@ -419,25 +419,16 @@ software distribution), SwartzNet defaults to downloading every
 file. To opt individual files out — save bandwidth, save disk
 space, or just avoid downloading content you don't want:
 
-1. Select the torrent row in the **Downloads** tab.
-2. Click **Files...** in the toolbar.
-3. A modal opens with one row per file showing: path, size,
-   live progress bar, and a priority dropdown with three
-   options:
-   - **none** — anacrolix skips this file entirely. Pieces
-     that only contain this file are never requested from
-     peers.
-   - **normal** — default. File downloads at normal priority.
-   - **high** — anacrolix prioritises this file's pieces over
-     normal-priority ones.
-4. The dropdown change takes effect immediately, even while
-   the torrent is already downloading. No restart needed.
-5. **Select All** / **Deselect All** bulk actions at the top
-   of the dialog flip every file at once.
+1. Select the torrent on the **Downloads** page and click
+   **Files**.
+2. Each file shows its path, size, progress and a priority:
+   - **Skip** — the file is not requested from peers.
+   - **Normal** — the default.
+   - **High** — its pieces are fetched before normal ones.
+3. A change takes effect at once, also while the torrent is
+   downloading. **Download all** and **Skip all** set every file.
 
-The progress bars in the Files dialog update every 2 seconds
-while the dialog is open, so you can watch individual file
-progress without leaving the modal.
+Progress refreshes every 2 seconds while the dialog is open.
 
 Under the hood this wraps `anacrolix/torrent.File.SetPriority`.
 The same control is available via HTTP:
