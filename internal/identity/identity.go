@@ -87,6 +87,32 @@ func loadFromDisk(path string) (*Identity, error) {
 	}, nil
 }
 
+// linkFile is os.Link; a variable so tests can simulate a filesystem without
+// hard-link support.
+var linkFile = os.Link
+
+// createExcl writes priv to path with O_EXCL (fails with ErrExist if present).
+func createExcl(path string, priv []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, KeyFilePerms)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(priv)
+	if werr == nil {
+		werr = f.Chmod(KeyFilePerms)
+	}
+	if werr == nil {
+		werr = f.Sync()
+	}
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		_ = os.Remove(path)
+	}
+	return werr
+}
+
 // create mints and persists a fresh keypair. The parent directory is created
 // here — not on the load path — so a refused load has no side effects.
 func create(path string) (*Identity, error) {
@@ -120,11 +146,19 @@ func create(path string) (*Identity, error) {
 	if werr != nil {
 		return nil, fmt.Errorf("identity: write %q: %w", path, werr)
 	}
-	if err := os.Link(tmp, path); err != nil {
+	if err := linkFile(tmp, path); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return loadFromDisk(path) // lost the race: adopt the winner's key
 		}
-		return nil, fmt.Errorf("identity: write %q: %w", path, err)
+		// Hard links are unsupported on some filesystems (FAT/exFAT, some
+		// network mounts): fall back to an O_EXCL create, which still never
+		// replaces an existing key.
+		if err := createExcl(path, priv); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				return loadFromDisk(path)
+			}
+			return nil, fmt.Errorf("identity: write %q: %w", path, err)
+		}
 	}
 	return &Identity{
 		PrivateKey: priv,
