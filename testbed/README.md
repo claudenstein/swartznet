@@ -19,7 +19,8 @@ sockets, but a controlled environment.
   ```
 
 > **Port conflicts:** the scenarios use fixed ports 17654, 17655, and 17656
-> on localhost. Stop any other process using those ports before running.
+> on 127.0.0.1 only (Docker bypasses the host firewall, so never publish them
+> on 0.0.0.0). Stop any other process using those ports before running.
 
 ## Quick start — driver script (recommended)
 

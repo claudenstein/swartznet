@@ -43,7 +43,7 @@ services:
       - NETEM_PROFILE=${NETEM_PROFILE:-}
       - ROLE=seed
     ports:
-      - "17654:7654"
+      - "127.0.0.1:17654:7654"
     volumes:
       - ./netem:/netem:ro
     cap_add:
@@ -66,7 +66,7 @@ services:
       - NETEM_PROFILE=${NETEM_PROFILE:-}
       - ROLE=seed
     ports:
-      - "17655:7654"
+      - "127.0.0.1:17655:7654"
     volumes:
       - ./netem:/netem:ro
     cap_add:
@@ -92,7 +92,7 @@ services:
       - NETEM_PROFILE=${NETEM_PROFILE:-}
       - ROLE=leech
     ports:
-      - "17656:7654"
+      - "127.0.0.1:17656:7654"
     volumes:
       - ./netem:/netem:ro
     cap_add:
