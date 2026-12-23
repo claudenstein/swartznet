@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
 
@@ -20,22 +21,39 @@ func newTestSearchTab(t *testing.T) *searchTab {
 	t.Helper()
 	test.NewApp()
 	t.Cleanup(func() { test.NewApp() })
-	return newSearchTab(nil, nil)
+	return newSearchTab(t.Context(), nil)
 }
 
 func cardCount(st *searchTab) int {
 	n := 0
 	for _, o := range st.resultBox.Objects {
-		if _, ok := o.(*widget.Card); ok {
+		if _, ok := o.(*hitCard); ok {
 			n++
 		}
 	}
 	return n
 }
 
+// resultText joins every label rendered in the results area.
+func resultText(st *searchTab) string {
+	var out []string
+	var walk func(fyne.CanvasObject)
+	walk = func(o fyne.CanvasObject) {
+		if l, ok := o.(*widget.Label); ok {
+			out = append(out, l.Text)
+			return
+		}
+		for _, c := range renderedChildren(o) {
+			walk(c)
+		}
+	}
+	walk(st.resultBox)
+	return strings.Join(out, "\n")
+}
+
 // TestSearchRendersPerLayerCards is the DoD surface: buildResults renders one
 // card per hit across all three native response types, never merging them, and
-// writes a per-layer L/S/D status line.
+// heads each layer with how it went.
 func TestSearchRendersPerLayerCards(t *testing.T) {
 	st := newTestSearchTab(t)
 	st.swarmChk.SetChecked(true)
@@ -58,8 +76,8 @@ func TestSearchRendersPerLayerCards(t *testing.T) {
 	if got := cardCount(st); got != 4 { // 2 local + 1 swarm + 1 dht
 		t.Fatalf("card count = %d, want 4 (2L+1S+1D)", got)
 	}
-	status := st.statusLbl.Text
-	for _, want := range []string{"Local: 2 hits", "Swarm: 1 hits", "DHT: 1 hits", "indexers=1/2"} {
+	status := resultText(st)
+	for _, want := range []string{"This computer", "2 matches", "Connected peers", "1 match, 2 of 3 peers answered", "DHT", "1 match, 1 of 2 indexers answered"} {
 		if !strings.Contains(status, want) {
 			t.Errorf("status %q missing %q", status, want)
 		}
@@ -67,7 +85,7 @@ func TestSearchRendersPerLayerCards(t *testing.T) {
 }
 
 // TestSearchLayerErrorRendersInline: a Layer-D error renders inline in the
-// status line, never as a fatal panic — presentation mirrors §5.9.
+// section, never as a fatal panic — presentation mirrors §5.9.
 func TestSearchLayerErrorRendersInline(t *testing.T) {
 	st := newTestSearchTab(t)
 	st.dhtChk.SetChecked(true)
@@ -75,8 +93,8 @@ func TestSearchLayerErrorRendersInline(t *testing.T) {
 		Local:  &indexer.SearchResponse{Total: 0, Hits: nil},
 		DHTErr: errors.New("dht unreachable"),
 	})
-	if !strings.Contains(st.statusLbl.Text, "DHT: error: dht unreachable") {
-		t.Errorf("status = %q, want inline DHT error", st.statusLbl.Text)
+	if !strings.Contains(resultText(st), "dht unreachable") {
+		t.Errorf("status = %q, want inline DHT error", resultText(st))
 	}
 }
 
@@ -95,8 +113,8 @@ func TestSearchLayersRenderWhatWasQueried(t *testing.T) {
 	if cardCount(st) != 1 {
 		t.Errorf("un-queried swarm/dht layers rendered: %d cards, want 1", cardCount(st))
 	}
-	if strings.Contains(st.statusLbl.Text, "Swarm") || strings.Contains(st.statusLbl.Text, "DHT") {
-		t.Errorf("status shows un-queried layers: %q", st.statusLbl.Text)
+	if strings.Contains(resultText(st), "Connected peers") || strings.Contains(resultText(st), "DHT") {
+		t.Errorf("status shows un-queried layers: %q", resultText(st))
 	}
 
 	// Queried (res populated) but the checkbox is now OFF (user toggled it during
@@ -112,8 +130,8 @@ func TestSearchLayersRenderWhatWasQueried(t *testing.T) {
 	if cardCount(st2) != 2 { // 1 swarm + 1 dht
 		t.Errorf("toggling a checkbox off mid-search dropped fetched hits: %d cards, want 2", cardCount(st2))
 	}
-	if !strings.Contains(st2.statusLbl.Text, "Swarm: 1 hits") || !strings.Contains(st2.statusLbl.Text, "DHT: 1 hits") {
-		t.Errorf("status dropped fetched layers after a toggle: %q", st2.statusLbl.Text)
+	if !strings.Contains(resultText(st2), "1 of 2 peers answered") || !strings.Contains(resultText(st2), "1 of 1 indexers answered") {
+		t.Errorf("status dropped fetched layers after a toggle: %q", resultText(st2))
 	}
 }
 

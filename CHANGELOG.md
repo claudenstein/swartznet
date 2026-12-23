@@ -9,6 +9,27 @@ format follows [Keep a Changelog][kac]; the project follows
 
 ## Unreleased
 
+### Changed — native GUI redesign (2026-12-23)
+
+- New look and layout: a sidebar with live rates, an indigo and amber palette, a
+  new icon, and one fixed colour per search source (your index, peers, DHT).
+  Downloads rows show a piece bar, state, rates and time left and truncate
+  instead of overlapping. Status has headline numbers and a transfer graph.
+- **Search** shows the matching text of hits inside files, and every hit can now
+  be downloaded from its card; before, a result could only be confirmed or
+  flagged. Enter no longer starts a second search while one is running.
+- **Companion** can unfollow, copy your key, and lists publishers in a stable
+  order (it followed Go map order and reshuffled every 3 s). Its poll now has the
+  same teardown guard as the other pages.
+- **Settings:** a mistyped limit was read as 0 and silently removed the limit. All
+  fields are now validated before any is applied. Limits are entered in KiB/s.
+- **Remove** asks for confirmation. The highlighted row now follows its torrent
+  when the list shifts, and buttons are enabled only when they apply.
+- Closing the window hides it at once and stops the node in the background.
+- Tests: GUI statement coverage 25% to 69%, including an offscreen render of
+  every page (`SWARTZNET_GUI_SHOTS`). README and docs/08 no longer describe a tray
+  icon, notifications or GUI flags that do not exist.
+
 ### Fixed — second review pass: remaining nits + GUI polish (2026-12-17)
 
 Follow-up to the first review pass above, clearing the deferred nit/coverage

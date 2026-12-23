@@ -355,60 +355,57 @@ v0.3.0 ships a native cross-platform GUI built with Fyne v2
 
 The GUI binary is `cmd/swartznet-gui`. It starts its own daemon
 (same engine + indexer + companion wiring as the CLI) and presents
-five tabs:
+five pages in a sidebar (Ctrl+1 to Ctrl+5; the sidebar also shows
+the current total download and upload rates):
 
-  - **Downloads** — live torrent table with Name / Status / Progress
-    / Size / Peers / Indexed columns. Toolbar actions: Add Magnet
-    (with per-torrent "index this?" checkbox), Add .torrent file
-    picker, **Create Torrent** (build a new .torrent from a local
-    file or folder), Pause, Resume, Remove, Toggle Index.
-  - **Search** — query input plus Local / Swarm / DHT checkboxes,
-    results rendered as cards with Confirm / Flag buttons.
-  - **Status** — dashboard cards for local-index stats, swarm peer
-    counts, DHT publisher keyword table, Bloom filter load, and a
-    per-indexer reputation list.
-  - **Companion** — F3 companion publisher status, plus follow /
-    unfollow management for subscribed publishers.
-  - **Settings** — sharing-level radio (L0 / L1 / L2), per-type
-    hit toggles (file paths, content snippets), and read-only
-    display of the current daemon configuration.
+  - **Downloads** — one row per torrent: state, progress, size,
+    peers, indexing progress, publisher, rates and time left.
+    Actions: Add torrent (magnet link or `.torrent` file, Ctrl+N),
+    Create torrent, Pause, Resume, Index / Stop indexing, and
+    Remove, which asks first and always keeps the files.
+  - **Search** — your own index is always searched; tick
+    *Connected peers* (Layer S) or *DHT* (Layer D) to ask the
+    network too. Each source has its own section and colour and
+    results are never merged. Hits inside files show the matching
+    text. **Download** adds a hit, **Good** and **Spam** are the
+    confirm / flag feedback that moves indexer reputation.
+  - **Status** — torrents, indexed documents, searchable peers and
+    DHT nodes, a 90-second transfer graph, discovery and
+    publishing counters, and the top indexers by reputation.
+  - **Companion** — your publisher key and last publish, plus
+    follow / unfollow for other publishers.
+  - **Settings** — speed limits, queue size, and what your node
+    answers when peers search it. Changes last until you quit.
 
-A system tray icon (on Linux, macOS, Windows) keeps the daemon
-running in the background when the window is closed. Completed
-downloads fire desktop notifications.
+Closing the window stops the node. There is no tray icon.
+
+To review a visual change without a display, render every page to
+PNG with sample data:
+
+```
+SWARTZNET_GUI_SHOTS=/some/dir go test ./internal/gui -run TestScreenshots
+```
 
 ### Creating a new torrent
 
-The "Create Torrent" button in the Downloads tab opens a modal
-that walks you through every field in a `.torrent` file:
+**Create torrent** on the Downloads page asks for:
 
-  - **Root** — file or folder to share. Folder produces a multi-
-    file torrent following BEP-3 conventions; file produces a
-    single-file torrent.
-  - **Name** — overrides the info.name field. Leave empty to use
-    the basename of Root.
-  - **Piece length** — Auto / 64 KiB / 256 KiB / 1 MiB / 2 MiB /
-    4 MiB / 8 MiB / 16 MiB. Auto uses `metainfo.ChoosePieceLength`
-    which targets 1024–2048 pieces total.
-  - **Trackers** — one announce URL per line, optional. Leaving it
-    empty produces a DHT-only torrent.
-  - **Webseeds** — optional HTTP(S) URLs (BEP-19) that serve the
-    exact content layout as an alternative download source.
-  - **Comment** — arbitrary human-readable note.
-  - **Private** — BEP-27 flag that disables DHT and PEX peer
-    discovery. Useful for private-tracker uploads.
-  - **Output .torrent path** — where to save the .torrent file.
-  - **Start seeding immediately** — when checked, the newly-created
-    torrent is added to the engine and seeded from the same Root
-    path right away. Seeding reads the bytes in place from their
-    real on-disk location, so it works even when you edit the
-    **Name** field to rename the torrent (the storage tracks the
-    real basename, not the display name). The CLI equivalent is
-    `swartznet create --seed <root>`, which likewise seeds in place
-    regardless of `--name`.
+  - **Source** — file or folder to share. A folder produces a
+    multi-file torrent following BEP-3 conventions.
+  - **Output** — where to save the `.torrent`; defaults to the
+    source path plus `.torrent`.
+  - **Trackers** — optional announce URLs, separated by spaces or
+    commas. Empty produces a DHT-only torrent.
+  - **Comment** — optional note.
+  - **Private** — the BEP-27 flag that disables DHT and PEX.
+  - **Seed the content after creating** — adds the new torrent and
+    seeds it in place from the source path.
+  - **Sign with my identity** — see `docs/11-signing-protocol.md`.
+
+`swartznet create --help` lists the options only the CLI offers.
 
 Piece hashing is synchronous and I/O-bound. A ~1 GiB folder takes
-seconds; 100 GiB takes minutes. A "Hashing pieces..." modal with
+seconds; 100 GiB takes minutes. A modal with
 an indeterminate progress bar stays up until hashing completes.
 
 The underlying engine method is `Engine.CreateTorrent(opts)` /
@@ -458,8 +455,8 @@ If you want to cap either (polite-mode seeding, sharing an
 internet connection with others, metered mobile hotspot):
 
 1. Open the **Settings** tab.
-2. Enter a value in KiB/s for Upload and/or Download. Zero
-   means unlimited.
+2. Enter a value in KiB/s for Upload and/or Download. An empty
+   field means unlimited.
 3. Click **Apply**.
 
 The limits take effect immediately across every peer
@@ -491,16 +488,11 @@ subtitles) feeds the text to Bleve content documents.
 
 Two ways to opt a torrent out:
 
-  1. When adding via **Add Magnet**, uncheck the "Index this
-     torrent's files after download" checkbox in the dialog. The
-     torrent will download and seed, but nothing about it hits
-     your local search index.
-  2. Select any row and click **Toggle Index**. The new state is
-     reflected in the "Indexed" column and takes effect
-     prospectively — file completions from that point forward
-     skip the pipeline, but content already indexed is not
-     removed (use `indexer.DeleteContentForTorrent` via a future
-     admin command if you want a full scrub).
+  1. In the GUI, select the row and click **Stop indexing**.
+  2. From the CLI, `swartznet index <infohash> off`.
+
+Either takes effect prospectively: files that complete from then
+on skip the pipeline, but content already indexed is not removed.
 
 The **global** `--no-index` flag on `swartznet add` is a stronger
 switch: it prevents the Bleve index from being opened at all, so

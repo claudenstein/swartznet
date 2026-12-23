@@ -111,19 +111,19 @@ swartznet create -o myfiles.torrent --seed \
 swartznet-gui
 ```
 
-The window presents five tabs — Downloads, Search, Status, Companion, Settings — and the app runs in your system tray so closing the window doesn't stop the daemon. See [docs/08-operations.md](docs/08-operations.md#native-gui-v030) for a tour of each tab.
+The sidebar holds five pages: Downloads, Search, Status, Companion and Settings (Ctrl+1 to Ctrl+5). Closing the window stops the node; use `swartznet add` for one that runs without a window. See [docs/08-operations.md](docs/08-operations.md#native-gui-v030) for a tour of each tab.
 
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/status.png" width="420"><br><em>Status tab — live operational dashboard</em></td>
+    <td align="center"><img src="docs/screenshots/search.png" width="420"><br><em>Search — your index, connected peers and the DHT, one colour each</em></td>
+    <td align="center"><img src="docs/screenshots/status.png" width="420"><br><em>Status — live transfer graph and node health</em></td>
+  </tr>
+  <tr>
     <td align="center"><img src="docs/screenshots/settings.png" width="420"><br><em>Settings — sharing, bandwidth, queue</em></td>
   </tr>
 </table>
 
-Useful GUI flags for demos and scripting:
-
-- `--torrent <path.torrent>` — preload a `.torrent` file at startup (repeat for multiple).
-- `--tab <downloads|search|status|companion|settings>` — open on a specific tab.
+Run `swartznet-gui --help` for its flags: data and index directories, listen port, DHT and indexing switches, and the HTTP API address.
 
 ### Or use the browser
 
@@ -137,7 +137,7 @@ Any running `swartznet add` daemon serves a single-page web UI at `http://localh
 |---|---|---|
 | **CLI** (`swartznet`) | Scripts, SSH sessions, CI, headless servers | Static, ~40 MB, no CGo |
 | **Web UI** (`http://localhost:7654/`) | Remote access via port-forward, no extra install | Embedded in the CLI binary via `go:embed` |
-| **Native GUI** (`swartznet-gui`) | Desktop use with system tray, native file dialogs, create-torrent wizard, context menu | Fyne v2.7, ~46 MB, CGo (OpenGL) |
+| **Native GUI** (`swartznet-gui`) | Desktop use: live progress, search with excerpts, create-torrent dialog | Fyne v2.7, ~46 MB, CGo (OpenGL) |
 
 All three call into the same `internal/daemon` package and can run concurrently against the same data directory.
 
