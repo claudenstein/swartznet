@@ -29,6 +29,7 @@ func cmdAdd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 func addWithContext(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("add", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	setHelp(fs, "add <magnet | path.torrent | infohash | ->", "Add a torrent and run the node until Ctrl-C. This command IS the daemon: it\nstarts the engine, the search index and the HTTP API/web UI.", `swartznet add --port 0 "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"`)
 	dataDir := fs.String("data-dir", "", "data directory for downloaded content")
 	indexDir := fs.String("index-dir", "", "search index directory (default: XDG data dir)")
 	port := fs.Int("port", -1, "listen port (0 = OS-assigned)")
@@ -42,14 +43,15 @@ func addWithContext(ctx context.Context, args []string, stdin io.Reader, stdout,
 	fs.Var(&dhtBootstrap, "dht-bootstrap", "host:port of a DHT node to bootstrap against (repeat for multiple; empty uses anacrolix defaults)")
 	dhtInsecure := fs.Bool("dht-insecure", false, "disable BEP-42 node-ID security (TESTING ONLY; needed for private DHTs)")
 	regtest := fs.Bool("regtest", false, "accelerated companion/Layer-D publisher timings (TESTING ONLY — never run against mainnet)")
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseFlagsAllowingLeadingPositionals(fs, args)
+	if err != nil {
 		return parseErrExit(err)
 	}
-	if fs.NArg() != 1 {
+	if len(pos) != 1 {
 		fmt.Fprintln(stderr, "usage: swartznet add <magnet | path.torrent | infohash | ->")
 		return exitUsage
 	}
-	target := fs.Arg(0)
+	target := pos[0]
 
 	if *dhtInsecure && !config.UnsafeAuthorized(false) {
 		fmt.Fprintln(stderr, "swartznet: --dht-insecure disables BEP-42 node-ID security and is testing-only (set SWARTZNET_UNSAFE=1 to enable)")

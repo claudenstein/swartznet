@@ -144,7 +144,7 @@ func (s *Server) Start() error {
 
 	mux := http.NewServeMux()
 	s.routes(mux)
-	srv := newHTTPServer(withMaxBodyBytes(withCSRFGuard(mux), maxRequestBody))
+	srv := newHTTPServer(withSecurityHeaders(withMaxBodyBytes(withCSRFGuard(mux), maxRequestBody)))
 	s.listener = ln
 	s.httpServer = srv
 

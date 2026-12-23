@@ -59,3 +59,41 @@ func TestParseFlagsRejectsUnknownFlag(t *testing.T) {
 		t.Error("unknown flag accepted")
 	}
 }
+
+// A boolean flag must not swallow the next word, and flags after a positional
+// must still be parsed (they used to land in the query / arguments).
+func TestParseFlagsBoolArity(t *testing.T) {
+	newFS := func() (*flag.FlagSet, *bool, *int, *string) {
+		fs := flag.NewFlagSet("t", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		return fs, fs.Bool("json", false, ""), fs.Int("limit", 0, ""), fs.String("o", "", "")
+	}
+	cases := []struct {
+		name    string
+		args    []string
+		wantPos []string
+		json    bool
+		limit   int
+		o       string
+	}{
+		{"bool then word then flag", []string{"--json", "ubuntu", "--limit", "5"}, []string{"ubuntu"}, true, 5, ""},
+		{"bool dir then -o", []string{"--json", "./d", "-o", "x"}, []string{"./d"}, true, 0, "x"},
+		{"word order kept", []string{"--json", "new", "ubuntu"}, []string{"new", "ubuntu"}, true, 0, ""},
+		{"value flag takes dash value", []string{"-o", "-weird", "a"}, []string{"a"}, false, 0, "-weird"},
+		{"equals form", []string{"a", "--limit=3", "b"}, []string{"a", "b"}, false, 3, ""},
+		{"double dash ends flags", []string{"a", "--", "--limit", "9"}, []string{"a", "--limit", "9"}, false, 0, ""},
+		{"empty and dash stay positional", []string{"", "-", "--json"}, []string{"", "-"}, true, 0, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fs, j, l, o := newFS()
+			pos, err := parseFlagsAllowingLeadingPositionals(fs, tc.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(pos, tc.wantPos) || *j != tc.json || *l != tc.limit || *o != tc.o {
+				t.Errorf("pos=%q json=%v limit=%d o=%q", pos, *j, *l, *o)
+			}
+		})
+	}
+}

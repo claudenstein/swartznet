@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"time"
 )
 
 const (
@@ -11,6 +12,28 @@ const (
 	defaultSearchLimit  = 50
 	maxSearchLimit      = 500
 )
+
+const (
+	searchWriteMargin = 5 * time.Second
+	maxSearchWriteMS  = 60_000 // ceiling on a client-requested budget
+)
+
+// searchWriteBudget is the longest the networked layers may run: the larger of
+// the requested timeouts (each layer runs concurrently), never below the
+// server's WriteTimeout so the extension only ever grants more time.
+func searchWriteBudget(req SearchRequestBody) time.Duration {
+	ms := 0
+	if req.Swarm && req.SwarmTimeout > ms {
+		ms = req.SwarmTimeout
+	}
+	if req.DHT && req.DHTTimeout > ms {
+		ms = req.DHTTimeout
+	}
+	if ms > maxSearchWriteMS {
+		ms = maxSearchWriteMS
+	}
+	return time.Duration(ms) * time.Millisecond
+}
 
 func (s *Server) searchRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /search", s.handleSearch)
@@ -41,6 +64,13 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	if limit > maxSearchLimit {
 		limit = maxSearchLimit
+	}
+
+	// A swarm/DHT search may legitimately run for its requested budget, which
+	// can exceed the server-wide WriteTimeout; without this the connection is
+	// cut and the client gets EOF instead of the JSON with the inline error.
+	if req.Swarm || req.DHT {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(searchWriteBudget(req) + searchWriteMargin))
 	}
 
 	out := SearchResponse{Local: LocalBlock{Hits: []LocalHit{}}}

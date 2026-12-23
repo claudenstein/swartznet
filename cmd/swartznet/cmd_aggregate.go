@@ -57,11 +57,13 @@ Examples:
 func cmdAggregateInspect(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("aggregate inspect", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	setHelp(fs, "aggregate inspect [--piece-size <n>] <index-file>", "Print the trailer metadata of a signed Aggregate index (fails on bad magic or signature).", "swartznet aggregate inspect idx.snagg")
 	pieceSize := fs.Int("piece-size", snagg.MinPieceSize, "piece size in bytes; must match the torrent's metainfo")
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseFlagsAllowingLeadingPositionals(fs, args)
+	if err != nil {
 		return parseErrExit(err)
 	}
-	if fs.NArg() != 1 {
+	if len(pos) != 1 {
 		fmt.Fprintln(stderr, "usage: swartznet aggregate inspect <index-file>")
 		return exitUsage
 	}
@@ -69,7 +71,7 @@ func cmdAggregateInspect(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "swartznet: --piece-size must be positive")
 		return exitUsage
 	}
-	path := fs.Arg(0)
+	path := pos[0]
 	data, err := os.ReadFile(path)
 	if err != nil {
 		fmt.Fprintf(stderr, "swartznet: read %s: %v\n", path, err)
@@ -98,12 +100,14 @@ func cmdAggregateInspect(args []string, stdout, stderr io.Writer) int {
 func cmdAggregateFind(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("aggregate find", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	setHelp(fs, "aggregate find [--piece-size <n>] [--verify] <index-file> <prefix>", "List the records of an Aggregate index whose keyword starts with prefix.", "swartznet aggregate find --verify idx.snagg ubu")
 	pieceSize := fs.Int("piece-size", snagg.MinPieceSize, "piece size in bytes; must match the torrent's metainfo")
 	verify := fs.Bool("verify", false, "also run VerifyFingerprint (scans every leaf; slower)")
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseFlagsAllowingLeadingPositionals(fs, args)
+	if err != nil {
 		return parseErrExit(err)
 	}
-	if fs.NArg() != 2 {
+	if len(pos) != 2 {
 		fmt.Fprintln(stderr, "usage: swartznet aggregate find [--piece-size=N] [--verify] <index-file> <prefix>")
 		return exitUsage
 	}
@@ -111,7 +115,7 @@ func cmdAggregateFind(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "swartznet: --piece-size must be positive")
 		return exitUsage
 	}
-	path, prefix := fs.Arg(0), fs.Arg(1)
+	path, prefix := pos[0], pos[1]
 	data, err := os.ReadFile(path)
 	if err != nil {
 		fmt.Fprintf(stderr, "swartznet: read %s: %v\n", path, err)

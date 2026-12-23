@@ -154,10 +154,18 @@ Flags for 'create':
   --data-dir <path>    With --seed, session-state directory.
   --no-dht             With --seed, disable DHT + port mapping (direct peers).
 
-Flags for 'status', 'files', 'confirm' and 'flag':
+Every command also has its own help with a runnable example:
+  swartznet <command> --help          (e.g. swartznet search --help)
+
+Flags for 'status', 'files', 'index', 'confirm' and 'flag':
 
   --api-addr <addr>    Address of the running swartznet HTTP API (default: localhost:7654).
-  --json               Emit JSON instead of text ('status' and 'files' only).
+  --json               Emit JSON instead of text ('status', 'files' and 'index' only).
+
+Flags for 'trust' (offline):
+
+  --file <path>        Override the trust.json path (list, add, remove).
+  --json               With 'trust list': emit JSON.
 
 Flags for 'search':
 
@@ -169,9 +177,10 @@ Flags for 'search':
   --dht-timeout-ms <n> Layer-D timeout (default: 5000).
   --api-addr <addr>    Daemon HTTP API address (default: localhost:7654).
   --index-dir <path>   Bleve index directory for a direct (no-daemon) local search.
+                       Errors if a running daemon holds it (never answers from another index).
   --json               Emit JSON instead of text.
 
-  Example: swartznet search --dht --json new ubuntu
+  Example: swartznet search --dht --json new ubuntu   (flags may come before or after the words)
 
 Flags for 'crawl-probe':
 
@@ -204,8 +213,9 @@ Flags for 'aggregate build' (offline; no daemon/DHT):
   --piece-size <n>     Piece size, MUST match the wrapping .torrent (default 16384).
   --pow-bits <n>       Hashcash difficulty (0 = none; refused above 40).
 
-  aggregate inspect <file>        Print trailer metadata (fails on bad magic/sig).
-  aggregate find [--verify] <file> <prefix>   Prefix query (--verify re-derives fingerprint).
+  aggregate inspect [--piece-size <n>] <file>   Print trailer metadata (fails on bad magic/sig).
+  aggregate find [--piece-size <n>] [--verify] <file> <prefix>
+                       Prefix query (--verify re-derives fingerprint).
 
   Example: swartznet aggregate build --in=recs.jsonl --out=idx.snagg --seq=7 --pow-bits=20
 
@@ -290,27 +300,60 @@ func parseErrExit(err error) int {
 }
 
 // parseFlagsAllowingLeadingPositionals parses fs while accepting a command's
-// positional argument(s) either BEFORE or AFTER its flags. Go's flag package
-// stops at the first non-flag argument, so `cmd <positional> --flag v` would
-// leave --flag unparsed and the flag ignored (or a usage error). This pops the
-// leading run of non-flag arguments, parses the remaining flags, and returns
-// every positional (leading + trailing) in order — so `swartznet files <ih>
-// --json` and `swartznet files --json <ih>` behave identically, matching what
-// the commands' own usage strings show. Mirrors the earlier `companion follow`
-// fix and applies it uniformly.
+// positional argument(s) anywhere among its flags. Go's flag package stops at
+// the first non-flag argument, so `cmd <positional> --flag v` would leave
+// --flag unparsed. This walks the arguments, separating flag tokens (with
+// their values) from positionals, parses only the flags, and returns the
+// positionals in their original order. Flag arity comes from the FlagSet: a
+// boolean flag never consumes the next token (so `search --json ubuntu
+// --limit 5` keeps `--limit 5` a flag), a value flag does, "--name=v" is
+// self-contained, "--" ends flag parsing, and an unknown flag consumes
+// nothing so fs.Parse reports it.
 func parseFlagsAllowingLeadingPositionals(fs *flag.FlagSet, args []string) ([]string, error) {
-	i := 0
-	for i < len(args) && (args[i] == "" || !strings.HasPrefix(args[i], "-")) {
-		i++
+	var flags []string
+	pos := []string{}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			pos = append(pos, args[i+1:]...)
+			break
+		}
+		if len(a) < 2 || a[0] != '-' { // "", "-" and plain words are positionals
+			pos = append(pos, a)
+			continue
+		}
+		flags = append(flags, a)
+		name := strings.TrimLeft(a, "-")
+		if strings.Contains(name, "=") {
+			continue
+		}
+		f := fs.Lookup(name)
+		if f == nil {
+			continue
+		}
+		if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && bf.IsBoolFlag() {
+			continue
+		}
+		if i+1 < len(args) {
+			i++
+			flags = append(flags, args[i])
+		}
 	}
-	leading := args[:i]
-	if err := fs.Parse(args[i:]); err != nil {
+	if err := fs.Parse(flags); err != nil {
 		return nil, err
 	}
-	out := make([]string, 0, len(leading)+fs.NArg())
-	out = append(out, leading...)
-	out = append(out, fs.Args()...)
-	return out, nil
+	return pos, nil
+}
+
+// setHelp gives a FlagSet a per-command --help: synopsis, description, flags
+// and a runnable example, so `swartznet <cmd> --help` is self-sufficient.
+func setHelp(fs *flag.FlagSet, usage, desc, example string) {
+	fs.Usage = func() {
+		w := fs.Output()
+		fmt.Fprintf(w, "Usage: swartznet %s\n\n%s\n\nFlags:\n", usage, desc)
+		fs.PrintDefaults()
+		fmt.Fprintf(w, "\nExample:\n  %s\n", example)
+	}
 }
 
 // reportRunErr maps a command's terminal error to an exit code: nil → 0,
