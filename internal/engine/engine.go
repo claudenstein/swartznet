@@ -309,7 +309,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*Engine, err
 		}
 	}
 
-	cl, err := torrent.NewClient(tc)
+	cl, err := newClient(tc, torrent.NewClient)
 	if err != nil {
 		swarm.Close()
 		return nil, fmt.Errorf("engine: new client: %w", err)
