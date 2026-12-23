@@ -292,9 +292,37 @@ func DecodeResult(payload []byte) (Result, error) {
 	if len(r.Hits) > MaxResultHits {
 		r.Hits = r.Hits[:MaxResultHits]
 	}
+	if r.Total < 0 {
+		r.Total = 0
+	}
 	for i := range r.Hits {
-		if m := len(r.Hits[i].Matches); m > MaxMatchesPerHit {
-			r.Hits[i].Matches = r.Hits[i].Matches[:MaxMatchesPerHit]
+		h := &r.Hits[i]
+		if m := len(h.Matches); m > MaxMatchesPerHit {
+			h.Matches = h.Matches[:MaxMatchesPerHit]
+		}
+		// Decode-side tolerance: the encoder already normalizes these, but a
+		// hostile peer does not use our encoder. Without this a rank of
+		// MaxInt64 or a negative one skews the merge, and a ~250 KB name
+		// reaches the UI. Wire format is unchanged.
+		h.Rank = clampRank(h.Rank)
+		if h.S < 0 {
+			h.S = 0
+		}
+		if h.L < 0 {
+			h.L = 0
+		}
+		if h.Sz < 0 {
+			h.Sz = 0
+		}
+		if h.T < 0 {
+			h.T = 0
+		}
+		h.N = truncateUTF8(h.N, MaxHitNameBytes)
+		for j := range h.Matches {
+			if h.Matches[j].FI < 0 {
+				h.Matches[j].FI = 0
+			}
+			h.Matches[j].FP = truncateUTF8(h.Matches[j].FP, MaxHitNameBytes)
 		}
 	}
 	return r, nil

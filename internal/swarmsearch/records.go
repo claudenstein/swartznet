@@ -31,23 +31,55 @@ type PublisherObserver interface {
 	NotePublisherSeen(pubkey [32]byte)
 }
 
-// RecordCache is an in-memory, FIFO-capped store of signed records. It serves
-// as both the RecordSource and RecordSink. Safe for concurrent use.
+// ForeignSink is the optional RecordSink extension for records that arrived
+// from a peer. A sink that implements it lets the protocol mark them as
+// foreign (quota'd, evicted before locally minted records).
+type ForeignSink interface {
+	AddForeign(r LocalRecord) bool
+}
+
+// RecordCache is an in-memory, capped store of signed records. It serves as
+// both the RecordSource and RecordSink. Safe for concurrent use.
+//
+// Two classes of record: LOCAL (Add: minted by this node) and FOREIGN
+// (AddForeign: received from a peer during sync). Peers sign records with
+// free throwaway keys, so a foreign record must never push out a local one:
+// at the cap, foreign records are evicted first, and a foreign record is
+// refused when only local ones remain. Foreign records are also limited per
+// publisher key.
 type RecordCache struct {
-	mu    sync.Mutex
-	m     map[[32]byte]LocalRecord // keyed by record.ElementID
-	order [][32]byte               // FIFO insertion order (may hold stale ids)
-	max   int                      // 0 = unlimited
+	mu        sync.Mutex
+	m         map[[32]byte]LocalRecord // keyed by record.ElementID
+	foreign   map[[32]byte]bool        // ids that came from AddForeign
+	perPub    map[[32]byte]int         // foreign record count per publisher key
+	locOrder  [][32]byte               // FIFO of local ids (may hold stale ids)
+	forOrder  [][32]byte               // FIFO of foreign ids (may hold stale ids)
+	max       int                      // 0 = unlimited
+	maxPerPub int                      // 0 = max/10 (when max>0), else explicit
 }
 
 // NewRecordCache builds an empty cache (unlimited until SetMaxRecords).
-func NewRecordCache() *RecordCache { return &RecordCache{m: make(map[[32]byte]LocalRecord)} }
+func NewRecordCache() *RecordCache {
+	return &RecordCache{
+		m:       make(map[[32]byte]LocalRecord),
+		foreign: make(map[[32]byte]bool),
+		perPub:  make(map[[32]byte]int),
+	}
+}
 
 // SetMaxRecords sets the cap (0 = unlimited). Lowering the cap does not
 // proactively evict; the next Add drains toward the cap.
 func (c *RecordCache) SetMaxRecords(n int) {
 	c.mu.Lock()
 	c.max = n
+	c.mu.Unlock()
+}
+
+// SetMaxPerPublisher sets how many FOREIGN records one publisher key may hold
+// (0 = a tenth of the cap, no limit when the cap is unlimited).
+func (c *RecordCache) SetMaxPerPublisher(n int) {
+	c.mu.Lock()
+	c.maxPerPub = n
 	c.mu.Unlock()
 }
 
@@ -65,28 +97,91 @@ func (c *RecordCache) Len() int {
 	return len(c.m)
 }
 
-// Add inserts or overwrites a record. Idempotent on ElementID (a re-signed
-// record replaces without a new order entry). At cap, evicts the FIFO head.
+// dropLocked removes id from every index. Caller holds c.mu.
+func (c *RecordCache) dropLocked(id [32]byte) {
+	r, ok := c.m[id]
+	if !ok {
+		return
+	}
+	delete(c.m, id)
+	if c.foreign[id] {
+		delete(c.foreign, id)
+		if c.perPub[r.Pk]--; c.perPub[r.Pk] <= 0 {
+			delete(c.perPub, r.Pk)
+		}
+	}
+}
+
+// evictLocked frees one slot, popping the oldest live id of the given class.
+func (c *RecordCache) evictLocked(foreign bool) bool {
+	q := &c.locOrder
+	if foreign {
+		q = &c.forOrder
+	}
+	for len(*q) > 0 {
+		head := (*q)[0]
+		*q = (*q)[1:]
+		if _, live := c.m[head]; live && c.foreign[head] == foreign {
+			c.dropLocked(head)
+			return true
+		}
+	}
+	return false
+}
+
+// Add inserts or overwrites a LOCAL record (one this node minted). Idempotent
+// on ElementID (a re-signed record replaces without a new order entry). At cap
+// it evicts a foreign record first, and only then the oldest local one. A
+// foreign copy of the same record is promoted to local.
 func (c *RecordCache) Add(r LocalRecord) {
 	id := r.ElementID()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if _, exists := c.m[id]; exists {
-		c.m[id] = r
-		return
+		if c.foreign[id] {
+			c.dropLocked(id)
+		} else {
+			c.m[id] = r
+			return
+		}
 	}
 	if c.max > 0 && len(c.m) >= c.max {
-		for len(c.order) > 0 {
-			head := c.order[0]
-			c.order = c.order[1:]
-			if _, live := c.m[head]; live {
-				delete(c.m, head)
-				break
-			}
+		if !c.evictLocked(true) {
+			c.evictLocked(false)
 		}
 	}
 	c.m[id] = r
-	c.order = append(c.order, id)
+	c.locOrder = append(c.locOrder, id)
+}
+
+// AddForeign inserts a record received from a peer. It returns false when the
+// record was refused: its publisher is over quota, or the cache is full of
+// local records. A record already present (local or foreign) is left alone.
+func (c *RecordCache) AddForeign(r LocalRecord) bool {
+	id := r.ElementID()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, exists := c.m[id]; exists {
+		return true
+	}
+	quota := c.maxPerPub
+	if quota <= 0 && c.max > 0 {
+		quota = c.max / 10
+		if quota < 1 {
+			quota = 1
+		}
+	}
+	if quota > 0 && c.perPub[r.Pk] >= quota {
+		return false
+	}
+	if c.max > 0 && len(c.m) >= c.max && !c.evictLocked(true) {
+		return false
+	}
+	c.m[id] = r
+	c.foreign[id] = true
+	c.perPub[r.Pk]++
+	c.forOrder = append(c.forOrder, id)
+	return true
 }
 
 // Get returns a record by ElementID.
@@ -100,7 +195,7 @@ func (c *RecordCache) Get(id [32]byte) (LocalRecord, bool) {
 // Remove drops a record by ElementID.
 func (c *RecordCache) Remove(id [32]byte) {
 	c.mu.Lock()
-	delete(c.m, id)
+	c.dropLocked(id)
 	c.mu.Unlock()
 }
 
@@ -112,20 +207,24 @@ func (c *RecordCache) PruneOlderThan(cutoff int64) int {
 	n := 0
 	for id, r := range c.m {
 		if r.T < cutoff {
-			delete(c.m, id)
+			c.dropLocked(id)
 			n++
 		}
 	}
-	// Compact the FIFO order slice so it does not grow unbounded across
+	// Compact the FIFO order slices so they do not grow unbounded across
 	// long-lived age-pruning (stale ids are otherwise only skipped at cap).
 	if n > 0 {
-		kept := c.order[:0]
-		for _, id := range c.order {
-			if _, live := c.m[id]; live {
-				kept = append(kept, id)
+		compact := func(q [][32]byte, foreign bool) [][32]byte {
+			kept := q[:0]
+			for _, id := range q {
+				if _, live := c.m[id]; live && c.foreign[id] == foreign {
+					kept = append(kept, id)
+				}
 			}
+			return kept
 		}
-		c.order = kept
+		c.locOrder = compact(c.locOrder, false)
+		c.forOrder = compact(c.forOrder, true)
 	}
 	return n
 }

@@ -217,8 +217,8 @@ func TestStaleTxIDCharged(t *testing.T) {
 func TestMalformedChargedBeforeLookup(t *testing.T) {
 	p := New(testLog())
 	defer p.Close()
-	// Total>0 with zero hits = malformed.
-	frame, _ := ltepwire.EncodeResult(ltepwire.Result{TxID: 3, Total: 5, Hits: []ltepwire.Hit{}})
+	// A hit with a non-20-byte infohash = malformed.
+	frame, _ := ltepwire.EncodeResult(ltepwire.Result{TxID: 3, Total: 1, Hits: []ltepwire.Hit{{IH: []byte{1, 2, 3}}}})
 	p.routeResult("peer", mustDecodeResult(t, frame))
 	if p.ban.Score("peer") != ScoreMalformedResult {
 		t.Errorf("malformed score = %d, want %d", p.ban.Score("peer"), ScoreMalformedResult)
@@ -370,6 +370,11 @@ func TestReconciliationSyncFrameCharged(t *testing.T) {
 	p := New(testLog())
 	defer p.Close()
 	frame, _ := ltepwire.EncodeQuery(ltepwire.Query{TxID: 1, Q: "x"}) // valid header
+	// The peer has announced (without bit 9): only then is a sync frame abuse
+	// rather than a reordered frame.
+	p.NotePeerAdded("peer")
+	pa, _ := ltepwire.EncodePeerAnnounce(ltepwire.PeerAnnounce{})
+	p.HandleMessage("peer", pa, nil)
 	// Re-stamp msg_type to a sync type by hand-building the dict.
 	sync := []byte("d8:msg_typei4e4:txidi9ee")
 	_ = frame

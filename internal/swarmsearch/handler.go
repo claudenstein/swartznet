@@ -97,7 +97,7 @@ func (p *Protocol) handleQuery(addr string, payload []byte, reply ReplyFunc) {
 		p.sendReject(reply, q.TxID, code, reason)
 		return
 	}
-	if len(strings.TrimSpace(q.Q)) < 2 {
+	if queryTooShort(q.Q) {
 		p.ban.Add(addr, ScoreQueryTooBroad)
 		p.sendReject(reply, q.TxID, ltepwire.RejectQueryTooBroad, "query_too_short")
 		return
@@ -114,7 +114,15 @@ func (p *Protocol) handleQuery(addr string, payload []byte, reply ReplyFunc) {
 	if reply == nil {
 		return
 	}
-	frame, err := ltepwire.EncodeResult(ltepwire.Result{TxID: q.TxID, Total: total, Hits: hitsToWire(hits, caps)})
+	wireHits := hitsToWire(hits, caps)
+	// Total is the index-wide match count. When policy withholds content-only
+	// torrents (or hitsToWire skipped unusable ones) it would (a) reveal how many
+	// withheld docs matched and (b) read as "total>0 with no hits" to the asker.
+	// Report only what we actually return.
+	if !caps.ContentHits || len(wireHits) == 0 {
+		total = len(wireHits)
+	}
+	frame, err := ltepwire.EncodeResult(ltepwire.Result{TxID: q.TxID, Total: total, Hits: wireHits})
 	if err != nil {
 		p.log.Debug("swarmsearch.result_encode_err", "err", err)
 		return
@@ -123,6 +131,13 @@ func (p *Protocol) handleQuery(addr string, payload []byte, reply ReplyFunc) {
 		p.log.Debug("swarmsearch.reply_err", "addr", addr, "err", err)
 	}
 }
+
+// minQueryBytes is the shortest query (after trimming) a responder serves; the
+// asker applies the same rule before touching the wire (queryTooShort) so an
+// honest asker is never charged ScoreQueryTooBroad by its own peers.
+const minQueryBytes = 2
+
+func queryTooShort(q string) bool { return len(strings.TrimSpace(q)) < minQueryBytes }
 
 // unsupportedScope reports whether the query's explicit scope demands a
 // capability we lack. 'c' is tested before 'f' (a node lacking both returns
@@ -296,6 +311,15 @@ func (p *Protocol) handlePeerAnnounce(addr string, pa ltepwire.PeerAnnounce) {
 		p.mu.Unlock()
 		return
 	}
+	// peer_announce is expected once per connection; cap re-announces (the spec
+	// says SHOULD rate-limit) so toggling capability bits cannot be used to make
+	// us do work or emit frames on every flip.
+	if !ps.annBucket.allow(p.now(), announceBurst, announceRefillEvery) {
+		p.mu.Unlock()
+		p.ban.Add(addr, ScoreRateLimited)
+		return
+	}
+	ps.announced = true
 	wasGossip := ps.Services.Has(ltepwire.BitPeerGossip)
 	ps.Services = ltepwire.ServiceBits(pa.Services) // unknown bits ignored, never rejected
 	ps.Version = pa.Version
@@ -306,7 +330,8 @@ func (p *Protocol) handlePeerAnnounce(addr string, pa ltepwire.PeerAnnounce) {
 	// PEX: when a peer NEWLY advertises BitPeerGossip, re-broadcast the peer list
 	// to every capable peer so early arrivals learn this new one (not just the
 	// reverse). Enqueue is non-blocking, so it is safe under p.mu.
-	if ps.Supported && !wasGossip && ps.Services.Has(ltepwire.BitPeerGossip) {
+	if ps.Supported && !wasGossip && !ps.gossipBroadcast && ps.Services.Has(ltepwire.BitPeerGossip) {
+		ps.gossipBroadcast = true // once per connection: a flip-flopping peer cannot re-arm it
 		p.gossipToAllLocked()
 	}
 	idxSink, endSink := p.idxSink, p.endSink

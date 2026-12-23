@@ -15,7 +15,7 @@ func signRec(t *testing.T, priv ed25519.PrivateKey, pub [32]byte, kw string, ihB
 	t.Helper()
 	var ih [20]byte
 	ih[0] = ihByte
-	r, err := record.SignAndMine(priv, pub, kw, ih, 1712649600, 0)
+	r, err := record.SignAndMine(priv, pub, kw, ih, time.Now().Unix(), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +288,10 @@ func TestStartSyncErrors(t *testing.T) {
 func TestSyncFrameWithoutCapabilityCharged(t *testing.T) {
 	p := New(testLog())
 	defer p.Close()
-	p.OnRemoteHandshake("peer", true, 1) // supported, but no peer_announce → no bit 9
+	p.NotePeerAdded("peer")
+	p.OnRemoteHandshake("peer", true, 1)                          // supported
+	pa, _ := ltepwire.EncodePeerAnnounce(ltepwire.PeerAnnounce{}) // announced, but no bit 9
+	p.HandleMessage("peer", pa, nil)
 	begin, _ := ltepwire.EncodeSyncBegin(ltepwire.SyncBegin{TxID: 1, LocalCount: 0})
 	var rj *ltepwire.Reject
 	p.HandleMessage("peer", begin, captureReject(t, &rj))

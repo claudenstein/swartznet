@@ -22,6 +22,7 @@ const pendingGrace = 10 * time.Second
 // string, never a 500 — §5.9).
 var (
 	ErrEmptyQuery     = errors.New("swarmsearch: empty query")
+	ErrQueryTooShort  = errors.New("swarmsearch: query too short")
 	ErrNoSender       = errors.New("swarmsearch: no transport configured")
 	ErrNoCapablePeers = errors.New("swarmsearch: no sn_search-capable peers")
 )
@@ -121,6 +122,11 @@ func (p *Protocol) supportedTargets() []PeerToken {
 func (p *Protocol) Query(ctx context.Context, req QueryRequest) (*QueryResponse, error) {
 	if req.Q == "" {
 		return nil, ErrEmptyQuery
+	}
+	if queryTooShort(req.Q) {
+		// Responders reject (and charge) such queries; fail locally instead of
+		// getting ourselves banned by every capable peer.
+		return nil, ErrQueryTooShort
 	}
 	p.mu.Lock()
 	t := p.transport
@@ -236,12 +242,12 @@ func (p *Protocol) routeReject(fromAddr string, rj ltepwire.Reject) {
 	}
 }
 
-// resultIsMalformed flags a semantically bad result: a non-zero total with no
-// hits, or any hit whose infohash is not exactly 20 bytes.
+// resultIsMalformed flags a semantically bad result: any hit whose infohash is
+// not exactly 20 bytes. Total>0 with no hits is NOT malformed: Total is the
+// responder's own count, and SwartzNet releases up to v0.9.x emitted it when
+// ContentHits was off (their content-only matches were withheld from hits), so
+// charging it banned honest peers.
 func resultIsMalformed(r ltepwire.Result) bool {
-	if r.Total > 0 && len(r.Hits) == 0 {
-		return true
-	}
 	for _, h := range r.Hits {
 		if len(h.IH) != 20 {
 			return true
@@ -272,7 +278,16 @@ func mergeResponses(results []incomingResult, limit int) []MergedHit {
 			pk := res.fromAddr + "|" + ihHex
 			if !seenPeerIH[pk] {
 				seenPeerIH[pk] = true
-				m.Score += h.Rank
+				// DecodeResult already clamps; re-clamp here so mergeResponses
+				// is safe on its own (a negative or huge rank must not move the
+				// score outside 0..1000).
+				rk := h.Rank
+				if rk < 0 {
+					rk = 0
+				} else if rk > 1000 {
+					rk = 1000
+				}
+				m.Score += rk
 				if m.Score > 1000 {
 					m.Score = 1000
 				}

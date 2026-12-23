@@ -171,6 +171,22 @@ Messages 4–8 form the Aggregate set-reconciliation session
 protocol added in v0.5.0. Full byte-level schema and state
 machine in [`docs/research/SPEC.md`](research/SPEC.md) §2.
 
+**Reconciliation capacity.** The default budget is 2000 symbols and 1 MiB
+per session. With the frozen RIBLT symbol mapping, differences of a few
+hundred decode fully inside that budget, but the practical ceiling is
+roughly 600-900 differing records; beyond it the stream ends (`done`)
+without the decoder converging and the result is partial. An initiator
+detects this with `SyncSession.Partial()` and should retry with a narrower
+filter (`pubkeys`, `since`, `prefix`). A responder stops sending records at
+the negotiated `max_bytes`.
+
+**Record admission.** A received record is verified (signature) and must be
+dated within `[now - 30 days, now + 1 day]`, otherwise it is dropped
+uncharged. The cache holds locally minted records separately from foreign
+ones: at the cap, foreign records are evicted first and never push out a
+local one, and one publisher key may hold at most a tenth of the cap of
+foreign records. A responder session never accepts inbound `sync_symbols`.
+
 #### Query (msg_type 0)
 
 ```
@@ -209,7 +225,7 @@ rather than reject the entire query.
 {
   "msg_type":  1,
   "txid":      <u32, echoes the query>,
-  "total":     123,                    # responder's total hit count
+  "total":     123,                    # count of hits the responder is willing to report
   "partial":   0,                      # 1 if list was truncated
   "hits": [
     {
@@ -234,6 +250,19 @@ rather than reject the entire query.
   ]
 }
 ```
+
+`total` is informational. A responder that withholds some matches by
+policy (for example content hits when `ContentHits` is off) MUST NOT count
+the withheld ones, so that `total` is not an oracle for them; the reference
+implementation reports the number of hits it actually returns. A receiver
+MUST tolerate `total > 0` with an empty `hits` list (older responders
+emitted it) and MUST NOT penalise it. The receiver normalises every hit on
+decode (rank clamped to 0-1000, counters non-negative, names and file paths
+truncated to 60 bytes), so a hostile peer cannot skew the merged ranking.
+
+A query whose trimmed text is under 2 bytes is rejected by the responder
+(`reject` code 3) and charged. An initiator SHOULD apply the same rule
+locally and not send it; the reference implementation does.
 
 #### Reject (msg_type 2)
 
@@ -329,6 +358,26 @@ the SHIPPED defaults; implementations MAY override them for
 trusted peers (e.g. peers whose pubkey appears in the local
 known-good list) or tune `QueriesPerSecond` / `Burst` freely —
 the wire format does not encode the rate policy.
+
+Other inbound frames are bounded too, with limits far above what the
+reference implementation itself sends:
+
+- `peer_announce`: burst 4, one more per 15 s, per peer (we send one per
+  connection). Excess is charged `ScoreRateLimited`. The "newly gossip
+  capable" `sn_peers` re-broadcast fires at most once per connection.
+- `sn_peers`: see `13-bep-sn_peers-draft.md`.
+- `sync_begin`: the per-peer bucket above plus a per-IP bucket (0.5/s,
+  burst 8) and a global cap of 16 live sync sessions (a refused begin gets
+  `sync_end` `aborted`, uncharged).
+
+Frames are dispatched one goroutine each, so a feature frame (`sn_peers`,
+sync) can be processed before the `peer_announce` that enables it. A peer
+that has not announced yet is therefore not charged for such a frame (it is
+dropped); once it has announced without the bit, the frame is abuse.
+
+Misbehavior and rate state is keyed by the peer's `ip:port`, not by IP, so
+one abusive host cannot get every peer behind its NAT banned. The ban table
+is swept (expired bans removed) and capped.
 
 ### Result merging and the LRU hit cache (PLANNED, not implemented)
 

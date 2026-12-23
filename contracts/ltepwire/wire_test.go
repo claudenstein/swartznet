@@ -2,8 +2,11 @@ package ltepwire_test
 
 import (
 	"bytes"
+	"math"
 	"strings"
 	"testing"
+
+	"github.com/anacrolix/torrent/bencode"
 
 	"github.com/swartznet/swartznet/contracts/ltepwire"
 )
@@ -266,5 +269,32 @@ func TestDecodeResultBounds(t *testing.T) {
 	if len(got2.Hits) != 1 || len(got2.Hits[0].Matches) != ltepwire.MaxMatchesPerHit {
 		t.Fatalf("matches not truncated: hits=%d matches=%d, want 1 hit / %d matches",
 			len(got2.Hits), len(got2.Hits[0].Matches), ltepwire.MaxMatchesPerHit)
+	}
+}
+
+// A hostile peer does not use EncodeResult, so DecodeResult must normalize
+// rank, counters and over-long strings itself.
+func TestDecodeResultNormalizesHostileHit(t *testing.T) {
+	raw, err := bencode.Marshal(ltepwire.Result{
+		MsgType: ltepwire.MsgTypeResult, TxID: 1, Total: -5,
+		Hits: []ltepwire.Hit{{
+			IH: make([]byte, 20), N: strings.Repeat("x", 200_000),
+			S: -7, L: -1, Sz: -1, T: -1, Rank: math.MaxInt64 - 100,
+			Matches: []ltepwire.FileMatch{{FI: -3, FP: strings.Repeat("p", 5000)}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := ltepwire.DecodeResult(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := r.Hits[0]
+	if h.Rank != 1000 || h.S != 0 || h.L != 0 || h.Sz != 0 || h.T != 0 || r.Total != 0 {
+		t.Fatalf("not normalized: %+v total=%d", h, r.Total)
+	}
+	if len(h.N) > ltepwire.MaxHitNameBytes || len(h.Matches[0].FP) > ltepwire.MaxHitNameBytes || h.Matches[0].FI != 0 {
+		t.Fatalf("strings/FI not bounded: n=%d fp=%d fi=%d", len(h.N), len(h.Matches[0].FP), h.Matches[0].FI)
 	}
 }
