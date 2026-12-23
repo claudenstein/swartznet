@@ -371,6 +371,15 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*Engine, err
 	e.ckptWG.Add(1)
 	go e.runReputationCheckpoint()
 	go e.runRecordPrune()
+	// Opening record syncs belongs to the opt-in Aggregate backend; in the default
+	// legacy mode this node only answers them.
+	if m := cfg.LayerDMode; m == "composite" || m == "aggregatePPMI" {
+		opts := swarmsearch.DefaultSyncInitiatorOptions()
+		if cfg.Regtest {
+			opts = swarmsearch.RegtestSyncInitiatorOptions()
+		}
+		go swarm.RunSyncInitiator(bgCtx, recCache, opts)
+	}
 
 	return e, nil
 }

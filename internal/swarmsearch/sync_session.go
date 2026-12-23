@@ -61,6 +61,9 @@ type SyncSession struct {
 	bytesIn    int
 	bytesOut   int
 	recordsIn  int
+	needSent   bool // initiator: sync_need went out
+	needed     int  // ids it asked for
+	answered   int  // ids answered so far (records + missing)
 
 	// pendingSymbols buffers out-of-order symbol batches by their stream index
 	// so the async per-frame dispatch (goroutine per inbound frame) does not
@@ -316,6 +319,14 @@ func (s *SyncSession) Finalized() bool {
 	return s.convergeFired
 }
 
+// Settled reports whether an initiator session has nothing left to wait for: it
+// finalized, and every id it asked for was answered.
+func (s *SyncSession) Settled() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.convergeFired && s.needSent && s.answered >= s.needed
+}
+
 // NeedIDs returns the sorted ElementIDs the peer has that we lack (→ sync_need).
 func (s *SyncSession) NeedIDs() [][32]byte {
 	s.mu.Lock()
@@ -355,6 +366,7 @@ func (s *SyncSession) NeedFrame(ids [][32]byte) (ltepwire.SyncNeed, error) {
 		wire[i] = b[:]
 	}
 	s.phase = PhaseNeeded
+	s.needSent, s.needed = true, len(ids)
 	return ltepwire.SyncNeed{TxID: s.txid, IDs: wire}, nil
 }
 
@@ -454,6 +466,7 @@ func (s *SyncSession) ApplyRecords(m ltepwire.SyncRecords) ([]LocalRecord, error
 	}
 	s.bytesIn += frameBytes
 	s.recordsIn += len(out)
+	s.answered += len(out) + len(m.Missing)
 	s.phase = PhaseFulfilled
 	return out, nil
 }

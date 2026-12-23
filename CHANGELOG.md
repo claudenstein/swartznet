@@ -11,6 +11,7 @@ format follows [Keep a Changelog][kac]; the project follows
 
 ### Added
 
+- Aggregate mode (opt-in, off by default): a node now opens record syncs itself, one at a time and at most every 5 minutes per host. In the default mode it still only answers them.
 - Sharing level "Only torrents in common" (`share_local` 1) now works: a peer is answered only about torrents it is connected to us for. Before, every query was refused. Private torrents stay withheld.
 
 ### Fixed — follow-up to the full review (2026-12-23)
