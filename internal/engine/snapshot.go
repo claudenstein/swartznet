@@ -4,6 +4,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/anacrolix/torrent"
 	"golang.org/x/time/rate"
 )
 
@@ -106,10 +107,26 @@ func (h *Handle) snapshot() TorrentSnapshot {
 		s.Status = "seeding"
 	case s.Queued:
 		s.Status = "queued"
+	case !h.selectionIncomplete():
+		// Every ticked file is finished (deselected ones may not be): nothing
+		// left to download, so it is not "downloading".
+		s.Status = "seeding"
 	default:
 		s.Status = "downloading"
 	}
 	return s
+}
+
+// selectionIncomplete reports whether any file the user wants is unfinished.
+// It reads the handle's desired priorities, not anacrolix's, which are None
+// while the torrent is gated. Caller ensures metadata is known.
+func (h *Handle) selectionIncomplete() bool {
+	for i, f := range h.T.Files() {
+		if h.desiredPriority(i) != torrent.PiecePriorityNone && f.BytesCompleted() < f.Length() {
+			return true
+		}
+	}
+	return false
 }
 
 // sampleRate derives byte rates from ConnStats deltas: down from

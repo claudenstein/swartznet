@@ -28,6 +28,11 @@ const (
 	fieldAddedAt   = "added_at"
 	fieldFileCount = "file_count"
 	fieldSignedBy  = "signed_by" // 64-char hex pubkey of the .torrent signer (v0.7+)
+	// fieldPrivate is "1" for a BEP-27 private torrent and "0" for a public one;
+	// ABSENT on documents written before the field existed. It is added WITHOUT a
+	// schema bump (a bump wipes the user's index): an older index keeps its stored
+	// mapping and indexes the field dynamically, which is enough for stored reads.
+	fieldPrivate = "private"
 
 	// Content document fields.
 	fieldFileIndex = "file_index" // position in the torrent's file list
@@ -88,6 +93,7 @@ func buildMapping() *mapping.IndexMappingImpl {
 	torrent.AddFieldMappingsAt(fieldAddedAt, dt)
 	torrent.AddFieldMappingsAt(fieldFileCount, num)
 	torrent.AddFieldMappingsAt(fieldSignedBy, kw)
+	torrent.AddFieldMappingsAt(fieldPrivate, kw)
 
 	content := bleve.NewDocumentMapping()
 	content.AddFieldMappingsAt(fieldInfoHash, kw)

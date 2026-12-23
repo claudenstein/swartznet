@@ -2,11 +2,13 @@ package engine
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"sync"
+	"time"
 )
 
 // sessionEntry is one persisted torrent. The JSON shape is frozen — existing
@@ -22,6 +24,12 @@ type sessionEntry struct {
 	SignedBy    string `json:"signed_by,omitempty"`
 	DataPath    string `json:"data_path,omitempty"`    // seed-from parent directory
 	ContentName string `json:"content_name,omitempty"` // real on-disk basename
+	// FilePriorities is the user's per-file selection (see encodePriorities);
+	// absent = every file Normal, so old manifests load unchanged.
+	FilePriorities string `json:"file_priorities,omitempty"`
+	// MintedAt is the unix time stamped on this torrent's Aggregate records,
+	// kept so a restart re-mints identical ElementIDs.
+	MintedAt int64 `json:"minted_at,omitempty"`
 }
 
 type sessionFile struct {
@@ -60,8 +68,13 @@ func loadSession(dataDir string) (*session, error) {
 		return nil, fmt.Errorf("engine: mkdir torrents: %w", err)
 	}
 	raw, err := os.ReadFile(s.path)
-	if os.IsNotExist(err) || (err == nil && len(raw) == 0) {
+	if os.IsNotExist(err) {
 		return s, nil
+	}
+	if err == nil && len(raw) == 0 {
+		// A zero-length manifest is what a crash between create and write
+		// leaves behind: nothing to preserve, but the user must hear of it.
+		return s, errors.New("engine: session file is empty (torrent list lost); starting a new session")
 	}
 	if err != nil {
 		// The session itself (with paths) is still returned so persistence
@@ -70,7 +83,13 @@ func loadSession(dataDir string) (*session, error) {
 	}
 	var f sessionFile
 	if err := json.Unmarshal(raw, &f); err != nil {
-		return s, fmt.Errorf("engine: decode session: %w", err)
+		// Move the bad manifest aside instead of letting the next save overwrite
+		// the only copy of the user's torrent list (never delete user data).
+		bak := fmt.Sprintf("%s.corrupt-%d", s.path, time.Now().Unix())
+		if rerr := os.Rename(s.path, bak); rerr != nil {
+			return s, fmt.Errorf("engine: decode session: %w (could not preserve it: %v)", err, rerr)
+		}
+		return s, fmt.Errorf("engine: decode session: %w (kept as %s)", err, filepath.Base(bak))
 	}
 	for _, ent := range f.Torrents {
 		if len(ent.InfoHash) != 40 {
@@ -182,13 +201,14 @@ func (s *session) saveLocked() error {
 		return fmt.Errorf("engine: marshal session: %w", err)
 	}
 	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, body, 0o644); err != nil {
+	if err := writeFileSync(tmp, body); err != nil {
 		return fmt.Errorf("engine: write session tmp: %w", err)
 	}
 	if err := os.Rename(tmp, s.path); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("engine: rename session: %w", err)
 	}
+	syncDir(filepath.Dir(s.path))
 	return nil
 }
 
@@ -204,13 +224,14 @@ func (s *session) writeTorrentCopy(infoHash string, raw []byte) (string, error) 
 	name := infoHash + ".torrent"
 	dst := filepath.Join(dir, name)
 	tmp := dst + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+	if err := writeFileSync(tmp, raw); err != nil {
 		return "", fmt.Errorf("engine: write torrent copy: %w", err)
 	}
 	if err := os.Rename(tmp, dst); err != nil {
 		_ = os.Remove(tmp)
 		return "", fmt.Errorf("engine: rename torrent copy: %w", err)
 	}
+	syncDir(dir)
 	return name, nil
 }
 
@@ -232,6 +253,8 @@ func (e *Engine) persistAdd(h *Handle, via, magnetURI, torrentFile string) {
 		ent.Indexing = h.isIndexing()
 		ent.Paused = h.isPaused()
 		ent.QueueOrder = h.getQueueOrder()
+		ent.FilePriorities = h.encodePriorities()
+		ent.MintedAt = h.getMintedAt()
 		if sb := h.SignedBy(); sb != "" {
 			ent.SignedBy = sb
 		}
@@ -251,7 +274,36 @@ func (e *Engine) persistState(h *Handle) {
 		ent.Paused = h.isPaused()
 		ent.Indexing = h.isIndexing()
 		ent.QueueOrder = h.getQueueOrder()
+		ent.FilePriorities = h.encodePriorities()
+		ent.MintedAt = h.getMintedAt()
 	}); err != nil {
 		e.log.Warn("engine.session_update_err", "err", err)
+	}
+}
+
+// writeFileSync writes data and fsyncs it before returning, so a rename of the
+// result never publishes a zero-length file after a power loss.
+func writeFileSync(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// syncDir fsyncs a directory so a completed rename is durable. Best effort:
+// not every filesystem supports it.
+func syncDir(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
 	}
 }

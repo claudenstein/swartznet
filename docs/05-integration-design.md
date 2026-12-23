@@ -130,6 +130,20 @@ Users can opt a specific torrent out via `Engine.SetTorrentIndexing(hex, false)`
 
 The global `--no-index` CLI flag remains the stronger switch: it prevents Bleve from being opened at all, so no subsystem (including Layer D publishing) sees any torrent.
 
+### Private torrents (BEP-27)
+
+A torrent whose info dict has `private=1` stays on the node. It is indexed
+locally (flagged `private` in its torrent document, so the owner still finds it)
+but is never minted into Aggregate records, published to Layer D, exported in a
+companion index, answered over `sn_search`, or advertised on its own peer
+connections (`sn_search` is left out of the extended handshake, and its peers are
+never registered for `sn_peers` gossip). For a magnet add the flag is only known
+once the metadata arrives; the connections made before that are purged from the
+`sn_search` tracking at that point. Torrent documents written before the flag
+existed carry no `private` field and are treated as non-shareable by every
+network-facing read until the next start re-indexes them (no schema bump, so the
+user's index is never wiped).
+
 ### Torrent creation (v0.3.0)
 
 SwartzNet can build new `.torrent` files from local content via `Engine.CreateTorrent(CreateTorrentOptions)` and `CreateTorrentFile(opts, outPath)`. Both wrap `metainfo.Info.BuildFromFilePath` plus bencode serialization and an atomic temp-file rename for the on-disk variant. The GUI surfaces this as "Create Torrent" in the Downloads toolbar, accepting:

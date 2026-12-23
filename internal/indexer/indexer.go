@@ -164,6 +164,11 @@ type TorrentDoc struct {
 	// torrent's .torrent file, or empty for unsigned torrents. Keyword
 	// field, so the search-by-publisher facet matches it exactly.
 	SignedBy string
+	// Private marks a BEP-27 private torrent. Such a document stays in the
+	// owner's local search but is never handed to the network: it is excluded
+	// from AllTorrentDocs (companion export) and from IsShareable (Layer S).
+	// Sticky once stored, like SignedBy.
+	Private bool
 	// PreserveExistingSigner, when set, forbids a non-empty SignedBy from
 	// OVERWRITING a different existing attribution. The companion subscriber
 	// sets it: its snapshot proves the publisher authored the LIST, not that it
@@ -200,7 +205,15 @@ func (d TorrentDoc) toBleve() map[string]any {
 		fieldAddedAt:   d.AddedAt,
 		fieldFileCount: d.FileCount,
 		fieldSignedBy:  strings.ToLower(d.SignedBy),
+		fieldPrivate:   privateFlag(d.Private),
 	}
+}
+
+func privateFlag(private bool) string {
+	if private {
+		return "1"
+	}
+	return "0"
 }
 
 // ErrForeignTorrent is returned by IndexTorrent when a PreserveExistingSigner
@@ -225,6 +238,11 @@ func (i *Index) IndexTorrent(doc TorrentDoc) error {
 	defer i.mu.Unlock()
 	if i.bleve == nil {
 		return errors.New("indexer: closed")
+	}
+	// Sticky privacy: a private torrent can never be re-labelled public by a
+	// later writer that does not know (companion import, older caller).
+	if !doc.Private && i.storedFieldLocked(doc.docID(), fieldPrivate) == "1" {
+		doc.Private = true
 	}
 	if doc.SignedBy == "" {
 		if stored := i.storedSignedByLocked(doc.docID()); stored != "" {
@@ -251,15 +269,36 @@ func (i *Index) IndexTorrent(doc TorrentDoc) error {
 // with the given ID, or "" when the document is absent or the read fails
 // (a failed read must not block indexing). Caller must hold i.mu.
 func (i *Index) storedSignedByLocked(docID string) string {
+	return i.storedFieldLocked(docID, fieldSignedBy)
+}
+
+// storedFieldLocked returns one stored string field of a document, or "" when
+// the document or field is absent. Caller must hold i.mu.
+func (i *Index) storedFieldLocked(docID, field string) string {
 	q := bleve.NewDocIDQuery([]string{docID})
 	sr := bleve.NewSearchRequestOptions(q, 1, 0, false)
-	sr.Fields = []string{fieldSignedBy}
+	sr.Fields = []string{field}
 	res, err := i.bleve.Search(sr)
 	if err != nil || len(res.Hits) == 0 {
 		return ""
 	}
-	v, _ := res.Hits[0].Fields[fieldSignedBy].(string)
+	v, _ := res.Hits[0].Fields[field].(string)
 	return v
+}
+
+// IsShareable reports whether the torrent's document is EXPLICITLY marked
+// public. A missing document, or one written before the private flag existed,
+// is NOT shareable: unknown must fail closed, because the network-facing
+// callers (Layer S answers) cannot take back what they have revealed. A
+// torrent still in the session is re-indexed at startup, which restores the
+// flag, so only orphaned old documents stay withheld.
+func (i *Index) IsShareable(infoHash string) bool {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.bleve == nil {
+		return false
+	}
+	return i.storedFieldLocked("t:"+strings.ToLower(infoHash), fieldPrivate) == "0"
 }
 
 // DeleteTorrent removes a torrent document from the index. Not an error
@@ -298,7 +337,8 @@ func (i *Index) DocCount() (uint64, error) {
 	return i.bleve.DocCount()
 }
 
-// AllTorrentDocs returns every torrent-level document, reconstructed from
+// AllTorrentDocs returns every PUBLIC torrent-level document (private and
+// pre-flag ones are withheld, see IsShareable), reconstructed from
 // stored fields, paginated internally in 1000-doc batches. The walk holds
 // the global mutex, so a count-scaled page ceiling bounds it against an
 // index that never returns a short page; hitting the ceiling logs
@@ -330,7 +370,7 @@ func (i *Index) AllTorrentDocs() ([]TorrentDoc, error) {
 		sr := bleve.NewSearchRequestOptions(q, batch, from, false)
 		sr.Fields = []string{
 			fieldInfoHash, fieldName, fieldFilePaths, fieldTrackers,
-			fieldSizeBytes, fieldFileCount, fieldAddedAt, fieldSignedBy,
+			fieldSizeBytes, fieldFileCount, fieldAddedAt, fieldSignedBy, fieldPrivate,
 		}
 		res, err := i.bleve.Search(sr)
 		if err != nil {
@@ -340,6 +380,11 @@ func (i *Index) AllTorrentDocs() ([]TorrentDoc, error) {
 			break
 		}
 		for _, h := range res.Hits {
+			// Only explicitly-public documents leave the node (the companion
+			// publisher walks this); private and unflagged ones stay local.
+			if v, _ := h.Fields[fieldPrivate].(string); v != "0" {
+				continue
+			}
 			out = append(out, torrentDocFromFields(h.Fields))
 		}
 		if len(res.Hits) < batch {
@@ -443,6 +488,7 @@ func torrentDocFromFields(fields map[string]any) TorrentDoc {
 	if v, ok := fields[fieldSignedBy].(string); ok {
 		doc.SignedBy = v
 	}
+	doc.Private = fields[fieldPrivate] == "1"
 	return doc
 }
 

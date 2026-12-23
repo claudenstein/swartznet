@@ -57,8 +57,8 @@ setting `XDG_DATA_HOME` to a different root.
 | `publisher.json` | The list of keywords you have published and their hits. | Yes — re-published from your local index on next add. |
 | `companion/` | The serialised local-index snapshot the F3 companion publisher seeds. | Yes — regenerated on next companion publish cycle. |
 | `companion-follows.json` | Publishers you subscribe to. | Yes — re-add via the GUI or the HTTP API. |
-| `data/session.json` | The list of open torrents and their state (paused / indexing / queue order). Re-added on next daemon start. | Yes — every Add/Remove/Pause/Resume/SetIndexing call rewrites it. |
-| `data/torrents/` | Per-torrent `.torrent` file copies used by session restore (preserves signing fields). | Yes — magnet adds re-fetch metadata over the swarm; file adds with a missing copy fall back to magnet URI. |
+| `data/session.json` | The list of open torrents and their state (paused / indexing / queue order / per-file selection). Re-added on next daemon start. A corrupt copy is moved to `session.json.corrupt-<unixtime>` (never overwritten or deleted) before a fresh session starts. | Yes — every Add/Remove/Pause/Resume/SetIndexing/file-priority call rewrites it. |
+| `data/torrents/` | Per-torrent `.torrent` file copies used by session restore (preserves signing fields). | Yes — magnet adds re-fetch metadata over the swarm; a magnet or infohash entry with a missing or unreadable copy falls back to its magnet URI / infohash (file and metainfo entries have no other source and are skipped with a warning). |
 | `data/` | The downloaded content itself. | Only if the torrents are still on the swarm. |
 | `index/` | The Bleve full-text index over downloaded content. | Yes — the indexer rebuilds it as torrents are re-added. |
 

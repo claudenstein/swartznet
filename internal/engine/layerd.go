@@ -124,7 +124,7 @@ func (e *Engine) publishTorrent(h *Handle) {
 	e.dhtMu.Lock()
 	pub := e.dhtPublisher
 	e.dhtMu.Unlock()
-	if pub == nil {
+	if pub == nil || h.isPrivate() { // BEP-27: a private torrent is never published
 		return
 	}
 	t := h.T
