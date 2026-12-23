@@ -222,6 +222,8 @@ func TestSyncSettled(t *testing.T) {
 	if _, err := s.ApplyRecords(ltepwire.SyncRecords{TxID: 1, Missing: [][]byte{id}}); err != nil {
 		t.Fatal(err)
 	}
+	step("all answered, push still going out", false)
+	s.markPushed()
 	step("all answered", true)
 }
 

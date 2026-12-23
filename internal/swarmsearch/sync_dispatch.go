@@ -617,6 +617,7 @@ func (p *Protocol) onSyncEnd(peerAddr string, payload []byte) {
 // initiatorConverge: the initiator's decoder resolved the difference. Request
 // the records it lacks and proactively push the records the peer lacks.
 func (p *Protocol) initiatorConverge(peerAddr string, sess *SyncSession) {
+	defer sess.markPushed()
 	tok, ok := p.peerToken(peerAddr)
 	if !ok {
 		return

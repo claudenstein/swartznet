@@ -61,6 +61,7 @@ type SyncSession struct {
 	bytesIn    int
 	bytesOut   int
 	recordsIn  int
+	pushed     bool   // initiator: the push of what the peer lacks is over
 	cut        bool   // the hourly volume limit dropped records on our side
 	endStatus  string // status of the peer's sync_end, "" until it arrives
 	needSent   bool   // initiator: sync_need went out
@@ -314,6 +315,13 @@ func (s *SyncSession) Partial() bool {
 	return s.cut || (s.doneReceived && !s.dec.Converged())
 }
 
+// markPushed records that the initiator has nothing more to send.
+func (s *SyncSession) markPushed() {
+	s.mu.Lock()
+	s.pushed = true
+	s.mu.Unlock()
+}
+
 // markCut records that the hourly volume limit dropped records on our side.
 func (s *SyncSession) markCut() {
 	s.mu.Lock()
@@ -338,11 +346,12 @@ func (s *SyncSession) Finalized() bool {
 }
 
 // Settled reports whether an initiator session has nothing left to wait for: it
-// finalized, and every id it asked for was answered.
+// finalized, its own push is over, and every id it asked for was answered. The
+// answers can arrive while the push is still going out.
 func (s *SyncSession) Settled() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.convergeFired && s.needSent && s.answered >= s.needed
+	return s.convergeFired && s.needSent && s.pushed && s.answered >= s.needed
 }
 
 // NeedIDs returns the sorted ElementIDs the peer has that we lack (→ sync_need).

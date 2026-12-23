@@ -21,6 +21,7 @@ format follows [Keep a Changelog][kac]; the project follows
 
 ### Fixed — follow-up to the full review (2026-12-23)
 
+- Record sync: a sync could be closed as complete while its last records were still being sent.
 - **Finished downloads stay searchable.** The BitTorrent library drops the connection between two peers that both have the whole torrent. It is now kept when the peer speaks `sn_search`, and still closed otherwise.
 - A companion index is read only once it is verified and has its final name; on Windows the fetch could fail.
 - Testbed: the driver could exit without running anything when many source files were newer than its binary.
