@@ -115,6 +115,12 @@ Useful flags:
 | `--no-index` | off | Do not write the added torrent to the local Bleve index. |
 | `--leech-only` | off | Do not upload to peers. Debug only. |
 
+Every command has its own help with a runnable example (`swartznet search --help`,
+`swartznet trust add --help`, ...). Flags and positional words may be mixed freely
+(`swartznet search --json new ubuntu --limit 5`): a boolean flag never swallows the next word.
+`swartznet search --index-dir <dir>` searches exactly that index; if a running daemon holds its
+lock the command fails with a clear error rather than answering from the daemon's own index.
+
 ## Useful commands
 
 ```bash

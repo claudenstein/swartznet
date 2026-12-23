@@ -32,6 +32,42 @@ export function escapeHtml(s) {
     .replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 }
 
+// decodeEntities turns the HTML entities Bleve's highlighter emits (&amp; &lt;
+// &gt; &quot; &#39; and numeric forms) back into characters. Pure string work,
+// so it is testable without a DOM and never parses markup.
+export function decodeEntities(s) {
+  const named = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+  return String(s == null ? '' : s).replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);/g, (m, e) => {
+    if (e[0] === '#') {
+      const cp = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+    }
+    return Object.prototype.hasOwnProperty.call(named, e) ? named[e] : m;
+  });
+}
+
+// fragmentParts splits a server highlight fragment into [{text, mark}] runs.
+// The server (Bleve's html highlighter) has ALREADY escaped every character of
+// the text, and a real tag can only be the literal <mark> / </mark> (a '<' in
+// the document body arrives as &lt;). So: split on those two tokens only, then
+// decode each run once. Escaping again would show "don&#39;t" to the user.
+export function fragmentParts(snip) {
+  const parts = [];
+  let mark = false;
+  for (const seg of String(snip == null ? '' : snip).split(/(<mark>|<\/mark>)/)) {
+    if (seg === '<mark>') { mark = true; continue; }
+    if (seg === '</mark>') { mark = false; continue; }
+    if (seg) parts.push({ text: decodeEntities(seg), mark });
+  }
+  return parts;
+}
+
+// fragmentNodes renders fragmentParts as DOM nodes via textContent only (text
+// nodes and <mark> elements): nothing from the server is ever parsed as HTML.
+export function fragmentNodes(snip) {
+  return fragmentParts(snip).map((p) => (p.mark ? el('mark', {}, [p.text]) : document.createTextNode(p.text)));
+}
+
 // humanBytes formats a byte count as B/KiB/MiB/GiB/TiB.
 export function humanBytes(n) {
   n = Number(n) || 0;
@@ -109,6 +145,33 @@ export function toast(msg, kind = '') {
   box.textContent = msg;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { box.className = ''; }, 4000);
+}
+
+// emptyState builds the dashed "nothing here yet" card: a title plus a hint
+// that says what to do next.
+export function emptyState(title, hint) {
+  return el('div', { class: 'empty-state' }, [
+    el('div', { class: 'es-title' }, [title]),
+    hint ? el('div', { class: 'es-hint' }, [hint]) : null,
+  ]);
+}
+
+// pieceBar builds the segmented progress bar (the CSS masks the fill into
+// pieces). The width goes through CSSOM — an inline style attribute would be
+// blocked by the daemon's Content-Security-Policy.
+export function pieceBar(fraction) {
+  const fill = el('div', { class: 'pieces-fill' });
+  const bar = el('div', { class: 'pieces', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100 }, [fill]);
+  setPieceBar(bar, fraction);
+  return bar;
+}
+
+// setPieceBar updates a bar built by pieceBar in place.
+export function setPieceBar(bar, fraction) {
+  const p = Math.max(0, Math.min(100, Math.round((Number(fraction) || 0) * 100)));
+  bar.firstChild.style.width = p + '%';
+  bar.setAttribute('aria-valuenow', String(p));
+  bar.setAttribute('aria-label', 'progress ' + p + '%');
 }
 
 // section builds a titled panel used across Status/Settings.
