@@ -13,7 +13,7 @@ ok()   { PASS=$((PASS+1)); echo "ok   - $1"; }
 fail() { FAIL=$((FAIL+1)); echo "FAIL - $1"; }
 PIDS=""
 cleanup() { for p in $PIDS; do kill -0 "$p" 2>/dev/null && kill -9 "$p" 2>/dev/null; done; rm -rf "$WORK"; }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT; trap 'exit 130' INT TERM
 wait_status() { for i in $(seq 1 100); do curl -s "http://$1/status" >/dev/null 2>&1 && return 0; sleep 0.1; done; return 1; }
 
 cd "$ROOT"

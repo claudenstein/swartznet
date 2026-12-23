@@ -15,9 +15,10 @@
 #   - the unit stage runs in the background while DoD slices 0-6 run (they are
 #     bash+curl against the built binary, each with its own mktemp dir and
 #     disjoint ports) at most -j N at a time;
-#   - slices 7-12 run `go test -race` and (11) rebuild dist/, so they run
-#     serially after the unit stage; slice 13 runs alone at the end because
-#     `go mod tidy` rewrites go.mod/go.sum.
+#   - slices 7-10 and 12 run `go test -race` plus a daemon on disjoint ports, so
+#     they run at most -j N at a time after the unit stage; slice 11 rebuilds
+#     dist/, which the others execute, so it runs alone after them; slice 13
+#     runs alone at the end because `go mod tidy` rewrites go.mod/go.sum.
 # Ports in use by the scripts: slice2 20170/20171, slice3 20172, slice4 17654,
 # slice5 25601-25605, slice6 26610/26611, slice7-10 267xx-270xx, webclient 7698,
 # e2e-cli 7697, smoke-web 7699, e2e-api-robustness 7692.
@@ -90,17 +91,17 @@ sweep_serial() {
   for s in "$@"; do out=$(run_slice "$s"); printf '%s\n' "$out"; case "$out" in *"  FAIL"*) rc=1;; esac; done
   return $rc
 }
-PAR_SLICES=(); SER_SLICES=()
+PAR_SLICES=(); LATE_SLICES=(); SER_SLICES=()
 for s in $(ls scripts/dod-slice*.sh | sort -V); do
   n=${s##*dod-slice}; n=${n%.sh}
-  if [ "$n" -le 6 ]; then PAR_SLICES+=("$s"); elif [ "$n" -le 12 ]; then SER_SLICES+=("$s"); fi
+  if [ "$n" -le 6 ]; then PAR_SLICES+=("$s"); elif [ "$n" -eq 11 ]; then SER_SLICES+=("$s"); elif [ "$n" -le 12 ]; then LATE_SLICES+=("$s"); fi
 done   # slice 13 is its own stage below
 
 if [ "$SERIAL" -eq 1 ]; then
   stage "unit tests (-race, CI set)" unit
   if [ "$QUICK" -eq 0 ]; then
     stage "per-slice DoD 0-6" sweep_serial "${PAR_SLICES[@]}"
-    stage "per-slice DoD 7-12" sweep_serial "${SER_SLICES[@]}"
+    stage "per-slice DoD 7-12" sweep_serial "${LATE_SLICES[@]}" "${SER_SLICES[@]}"
   fi
 else
   printf '\n\033[1m── unit tests (-race, CI set) [background] ──\033[0m\n'
@@ -115,7 +116,8 @@ else
   grep -Ev '^ok |no test files' "$LOGDIR/unit.log" | tail -40
   record "unit tests (-race, CI set) ($((SECONDS-UNIT_T0))s, overlapped)" "$urc"
   if [ "$QUICK" -eq 0 ]; then
-    stage "per-slice DoD 7-12 (serial)" sweep_serial "${SER_SLICES[@]}"
+    stage "per-slice DoD 7-10, 12 (parallel, -j $JOBS)" sweep_parallel "${LATE_SLICES[@]}"
+    stage "per-slice DoD 11 (alone)" sweep_serial "${SER_SLICES[@]}"
   fi
 fi
 [ "$QUICK" -eq 1 ] && echo "(--quick: skipping the per-slice DoD sweep)"

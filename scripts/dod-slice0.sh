@@ -54,8 +54,9 @@ bloom=d.pop("bloom")
 assert bloom["hash_functions"]==7 and bloom["population_bits"]==0, bloom
 assert bloom["estimated_items"]==0 and bloom["bit_size"]>0, bloom
 assert d.pop("reputation")=={"known_indexers":0}, d
+assert d.pop("rendezvous")=={"swarms":0,"peer_gossip":False}, d
 assert d=={"local":{"indexed":False,"doc_count":0},"swarm":{"known_peers":0,"capable_peers":0},"publisher":{"total_keywords":0,"total_hits":0}}, d
-' && ok "/status golden body (+pubkey, +bloom, +reputation)" || fail "/status golden body: $BODY"
+' && ok "/status golden body (+pubkey, +bloom, +reputation, +rendezvous)" || fail "/status golden body: $BODY"
 CT=$(curl -s -o /dev/null -w '%{content_type}' "http://$ADDR/status")
 [ "$CT" = "application/json" ] && ok "/status content-type" || fail "/status content-type: $CT"
 

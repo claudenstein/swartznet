@@ -17,7 +17,7 @@ ok()   { PASS=$((PASS+1)); echo "ok   - $1"; }
 fail() { FAIL=$((FAIL+1)); echo "FAIL - $1 ${2:+:: $2}"; }
 DAEMON_PID=""
 cleanup() { [ -n "$DAEMON_PID" ] && kill "$DAEMON_PID" 2>/dev/null; wait "$DAEMON_PID" 2>/dev/null; rm -rf "$TMP"; }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT; trap 'exit 130' INT TERM
 [ -x "$BIN" ] || { echo "missing $BIN"; exit 1; }
 export XDG_DATA_HOME="$TMP/xdg"; mkdir -p "$XDG_DATA_HOME"
 

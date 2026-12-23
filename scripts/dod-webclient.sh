@@ -11,7 +11,7 @@ PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "ok   - $1"; }
 fail() { FAIL=$((FAIL+1)); echo "FAIL - $1"; }
 cd "$ROOT"
-LOGS=$(mktemp -d); trap 'rm -rf "$LOGS"' EXIT INT TERM
+LOGS=$(mktemp -d); trap 'rm -rf "$LOGS"' EXIT; trap 'exit 130' INT TERM
 
 # 1. embed manifest.
 if $GO test ./internal/httpapi/web/ -count=1 >$LOGS/dod-web-embed.log 2>&1; then

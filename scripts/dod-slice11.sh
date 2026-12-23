@@ -12,7 +12,7 @@ WORK=$(mktemp -d)
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "ok   - $1"; }
 fail() { FAIL=$((FAIL+1)); echo "FAIL - $1"; }
-trap 'rm -rf "$WORK"' EXIT INT TERM
+trap 'rm -rf "$WORK"' EXIT; trap 'exit 130' INT TERM
 
 cd "$ROOT"
 . "$ROOT/scripts/dod-lib.sh"

@@ -15,7 +15,7 @@ cleanup() {
   for p in $PIDS; do kill -0 "$p" 2>/dev/null && kill -9 "$p" 2>/dev/null; done
   rm -rf "$WORK"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT; trap 'exit 130' INT TERM
 
 pop_bits() { # <api-addr>
   curl -s "http://$1/status" \

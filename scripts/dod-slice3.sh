@@ -14,7 +14,7 @@ cleanup() {
   for p in $PIDS; do kill -0 "$p" 2>/dev/null && kill "$p" 2>/dev/null; done
   rm -rf "$WORK"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT; trap 'exit 130' INT TERM
 
 # --- Fixture content --------------------------------------------------------
 mkdir -p "$WORK/content"

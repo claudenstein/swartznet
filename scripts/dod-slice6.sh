@@ -14,7 +14,7 @@ cleanup() {
   for p in $PIDS; do kill -0 "$p" 2>/dev/null && kill -9 "$p" 2>/dev/null; done
   rm -rf "$WORK"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT; trap 'exit 130' INT TERM
 
 wait_status() { for i in $(seq 1 100); do curl -s "http://$1/status" >/dev/null 2>&1 && return 0; sleep 0.1; done; return 1; }
 cap()  { curl -s "http://$1/capabilities" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d[\"$2\"])"; }
