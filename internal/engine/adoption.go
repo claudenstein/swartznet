@@ -98,7 +98,7 @@ func (errAdoptionMismatchType) Error() string { return "adoption: layout mismatc
 // piece hash:
 //
 //   - every declared file present as a regular file at its exact expected
-//     length (zero-length files must exist but their size is not checked),
+//     length, zero-length ones included,
 //   - no extra regular files underneath (multi-file),
 //   - the concatenation of the first piece's worth of bytes, taken across the
 //     declared files in order, SHA1-matches info.Pieces[0:20].
@@ -124,7 +124,7 @@ func adoptionLayoutComplete(path string, info *metainfo.Info) bool {
 			return false
 		}
 		defer f.Close()
-		return adoptionStreamPrefixMatches(f, info, files[0].Length)
+		return adoptionStreamPrefixMatches(f, info, firstPieceBoundary(info, files))
 	}
 	// Multi-file torrent: path must be a directory holding every file.
 	if !st.IsDir() {
@@ -155,7 +155,7 @@ func adoptionLayoutComplete(path string, info *metainfo.Info) bool {
 		if statErr != nil {
 			return statErr
 		}
-		if want > 0 && fi.Size() != want {
+		if fi.Size() != want {
 			return errAdoptionUnexpected
 		}
 		seen++

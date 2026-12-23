@@ -40,7 +40,7 @@ type Getter interface {
 // undefined int64 wrap into graceful degradation. Unreachable in practice: a
 // publisher would have to push 2^63 updates to reach it.
 func nextSeq(seq int64) int64 {
-	if seq >= math.MaxInt64 {
+	if seq == math.MaxInt64 {
 		return math.MaxInt64
 	}
 	return seq + 1

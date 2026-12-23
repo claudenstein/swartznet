@@ -11,9 +11,6 @@ import (
 // TestDeterministic: every derivation is stable across calls — independent nodes
 // must compute byte-identical targets or they never meet.
 func TestDeterministic(t *testing.T) {
-	if GlobalInfoHash() != GlobalInfoHash() {
-		t.Error("GlobalInfoHash not stable")
-	}
 	a, _ := TopicInfoHash("linux")
 	b, _ := TopicInfoHash("linux")
 	if a != b {

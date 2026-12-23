@@ -81,14 +81,6 @@ func (p *Protocol) filterNewDialLocked(dial []string) []string {
 	return out
 }
 
-// peerHasGossip reports whether the peer advertised BitPeerGossip.
-func (p *Protocol) peerHasGossip(addr string) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	ps, ok := p.peers[addr]
-	return ok && ps.Services.Has(ltepwire.BitPeerGossip)
-}
-
 // gossipToAllLocked enqueues an sn_peers introduction to EVERY gossip-capable
 // peer. Called (caller holds p.mu) when a peer newly advertises BitPeerGossip:
 // the new peer learns the existing peers AND — crucially — the existing peers

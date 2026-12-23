@@ -39,7 +39,7 @@ export function render(container) {
     }
   }
 
-  function actions(infohash) {
+  function actions(infohash, name) {
     const line = el('span', { class: 'act-status' });
     const doConfirm = async () => {
       try {
@@ -55,7 +55,17 @@ export function render(container) {
           : `no reputations changed: ${r.attribution}`;
       } catch (e) { line.textContent = e.status === 503 ? 'flag not available on this node' : e.message; }
     };
+    const doDownload = async (ev) => {
+      const b = ev.currentTarget;
+      b.disabled = true;
+      try {
+        const dn = name && name !== infohash ? '&dn=' + encodeURIComponent(name) : '';
+        await api.addTorrent('magnet:?xt=urn:btih:' + infohash + dn);
+        line.textContent = 'in Downloads';
+      } catch (e) { b.disabled = false; line.textContent = e.message; }
+    };
     return el('div', { class: 'hit-actions' }, [
+      el('button', { class: 'btn tiny', onclick: doDownload }, ['Download']),
       el('button', { class: 'btn tiny', onclick: doConfirm }, ['Confirm']),
       el('button', { class: 'btn tiny', onclick: doFlag }, ['Flag']),
       line,
@@ -67,7 +77,7 @@ export function render(container) {
       el('div', { class: 'hit-title', title: ih }, [title]),
       el('div', { class: 'hit-badges' }, badges),
       extra || null,
-      actions(ih),
+      actions(ih, title),
     ]);
   }
 

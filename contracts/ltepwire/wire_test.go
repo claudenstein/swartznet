@@ -3,6 +3,7 @@ package ltepwire_test
 import (
 	"bytes"
 	"math"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -233,6 +234,19 @@ func TestDecodeResultBounds(t *testing.T) {
 	}
 	if _, err := ltepwire.DecodeResult(big); err == nil {
 		t.Fatal("oversized result frame accepted")
+	}
+
+	// Also when it is valid bencode, which only the size cap can reject. A
+	// small frame of the same shape must decode.
+	padded := func(pad int) []byte {
+		s := strings.Repeat("p", pad)
+		return []byte("d4:hitsle8:msg_typei1e3:pad" + strconv.Itoa(pad) + ":" + s + "4:txidi7ee")
+	}
+	if _, err := ltepwire.DecodeResult(padded(100)); err != nil {
+		t.Fatalf("control frame rejected: %v", err)
+	}
+	if _, err := ltepwire.DecodeResult(padded(ltepwire.MaxResultBytes)); err == nil {
+		t.Fatal("oversized but well-formed result frame accepted")
 	}
 
 	// A well-formed result with MORE than ltepwire.MaxResultHits must truncate to the

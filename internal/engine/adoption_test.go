@@ -184,7 +184,7 @@ func TestAddTorrentBytesNoAdoptionWhenAbsent(t *testing.T) {
 // a file tree is never adopted (its piece layout isn't reconstructible from v1
 // files alone).
 func TestAdoptableLayoutRejectsV2(t *testing.T) {
-	if adoptableLayout(&metainfo.Info{MetaVersion: 2, Name: "x"}) {
+	if adoptableLayout(&metainfo.Info{MetaVersion: 2, Name: "x", Length: 10, Pieces: make([]byte, 20)}) {
 		t.Fatal("v2-hybrid info reported adoptable")
 	}
 	if !adoptableLayout(&metainfo.Info{Name: "x", Length: 10, Pieces: make([]byte, 20)}) {
@@ -338,5 +338,59 @@ func TestMarshalSessionCopyBackfillsInfoBytes(t *testing.T) {
 	}
 	if _, err := naiveReloaded.UnmarshalInfo(); err == nil {
 		t.Fatal("info-less marshal should fail UnmarshalInfo (the bug the fix prevents)")
+	}
+}
+
+// Each strictness rule on its own: a layout that is wrong only past the first
+// piece still matches the first-piece hash, so the size and count checks are
+// all that keep it from being adopted as complete.
+func TestAdoptionRejectsLayoutsWrongPastFirstPiece(t *testing.T) {
+	dir := t.TempDir()
+	first := strings.Repeat("a", 16*1024) // exactly piece 0
+	mi := BuildMultiFileTorrentForAdoption(t, dir, map[string]string{"a.bin": first, "b.bin": "tail", "empty": ""})
+	info, err := mi.UnmarshalInfo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !adoptionLayoutComplete(dir, &info) {
+		t.Fatal("control: exact layout rejected")
+	}
+	put := func(name, content string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("empty", "not empty")
+	if adoptionLayoutComplete(dir, &info) {
+		t.Error("adopted with content in a file the torrent declares empty")
+	}
+	put("empty", "")
+	put("b.bin", "ta")
+	if adoptionLayoutComplete(dir, &info) {
+		t.Error("adopted with a truncated later file")
+	}
+	if err := os.Remove(filepath.Join(dir, "b.bin")); err != nil {
+		t.Fatal(err)
+	}
+	if adoptionLayoutComplete(dir, &info) {
+		t.Error("adopted with a later file missing")
+	}
+
+	single := filepath.Join(t.TempDir(), "one.bin")
+	if err := os.WriteFile(single, []byte(first+"tail"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	one := metainfo.Info{PieceLength: 16 * 1024}
+	if err := one.BuildFromFilePath(single); err != nil {
+		t.Fatal(err)
+	}
+	if !adoptionLayoutComplete(single, &one) {
+		t.Fatal("control: exact single file rejected")
+	}
+	if err := os.WriteFile(single, []byte(first), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if adoptionLayoutComplete(single, &one) {
+		t.Error("adopted a truncated single file")
 	}
 }

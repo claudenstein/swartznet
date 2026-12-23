@@ -298,8 +298,9 @@ unfollowPublisher(pubkey)            POST /companion/unfollow
 **Theming / responsiveness:** one `style.css`, mobile-first, matching the native GUI's look:
 indigo surfaces and an amber accent, dark by default with a `prefers-color-scheme: light`
 variant (CSS custom properties for the palette; every text/background pair is >= 4.5:1 in both
-schemes). The three search layers keep **fixed colours in both schemes**: Local indigo
-`#6366f1`, Swarm amber `#f59e0b`, DHT teal `#14b8a6`, shown as a dot on the group heading, the
+schemes). The three search layers keep **one fixed hue each**: Local amber
+`#ffb84d`, Swarm mint `#4fd1b5`, DHT violet `#b79bff` (the values of `internal/gui/theme.go`,
+darkened in the light scheme), shown as a dot on the group heading, the
 layer toggle and the card's left edge (they never merge: three groups, three colours). Torrent
 progress is a **segmented piece bar** (a CSS mask cuts the fill into 6 px pieces; the API only
 reports a fraction, so segments are cosmetic). Empty states are dashed cards with a title and a

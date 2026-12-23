@@ -5,34 +5,36 @@
    forbids it): every visual state is a class or a CSSOM write from JS. */
 :root {
   color-scheme: dark;
-  --bg: #0d0e1a; --panel: #151628; --panel-2: #1d1f38; --line: #30335a;
-  --ink: #eceefb; --muted: #a6aacd;
-  --accent: #9aa1ff;            /* indigo, as text / links / focus on dark */
-  --btn: #5457e0; --btn-ink: #ffffff; --btn-hover: #4a4dd1;
-  --amber: #fbbf24; --amber-ink: #1c1400;
-  --ok: #4ade80; --err: #ff9b92; --warn: #fbbf24;
-  --chip: #23264a; --chip-ink: #d4d7f5;
-  --ok-chip: #12351f; --ok-chip-ink: #86efac;
-  --mark-bg: #fbbf24; --mark-ink: #1c1400;
-  --piece-off: #2a2d52; --piece-on: #7c83ff;
-  --focus: #fbbf24;
-  /* The three search layers keep these colours in both schemes (same as the GUI). */
-  --src-local: #6366f1; --src-swarm: #f59e0b; --src-dht: #14b8a6;
+  --bg: #14162a; --panel: #1c1f38; --panel-2: #282c4c; --line: #343960;
+  --ink: #e9eaf6; --muted: #a3a8cb;
+  --accent: #ffb84d;            /* links and text accents */
+  --btn: #ffb84d; --btn-ink: #0f1122; --btn-hover: #ffc56e;
+  --amber: #ffb84d; --amber-ink: #0f1122;
+  --ok: #4fd1b5; --err: #ff7a87; --warn: #ffb84d;
+  --chip: #282c4c; --chip-ink: #cfd2ea;
+  --ok-chip: #173c3b; --ok-chip-ink: #7fe3cd;
+  --mark-bg: #ffb84d; --mark-ink: #0f1122;
+  --piece-off: #282c4c; --piece-on: #ffb84d;
+  --focus: #ffb84d;
+  /* The three search sources, as in internal/gui/theme.go. The light scheme
+     darkens them so they stay visible on white; the hues keep their meaning. */
+  --src-local: #ffb84d; --src-swarm: #4fd1b5; --src-dht: #b79bff;
 }
 @media (prefers-color-scheme: light) {
   :root {
     color-scheme: light;
-    --bg: #f4f4fb; --panel: #ffffff; --panel-2: #eeeefb; --line: #cfd1ec;
-    --ink: #181a33; --muted: #4f5374;
-    --accent: #4338ca;
-    --btn: #4338ca; --btn-ink: #ffffff; --btn-hover: #5146e0;
-    --amber: #b45309; --amber-ink: #ffffff;
-    --ok: #166534; --err: #b42318; --warn: #92400e;
-    --chip: #e7e8f8; --chip-ink: #2d3057;
-    --ok-chip: #dcfce7; --ok-chip-ink: #14532d;
-    --mark-bg: #fde68a; --mark-ink: #3b2300;
-    --piece-off: #dcdcf2; --piece-on: #4f46e5;
-    --focus: #b45309;
+    --bg: #f3f3fa; --panel: #ffffff; --panel-2: #e9eaf6; --line: #cdd0e6;
+    --ink: #1c1f38; --muted: #555a7e;
+    --accent: #8a4b00;
+    --btn: #ffb84d; --btn-ink: #0f1122; --btn-hover: #f5a62f;
+    --amber: #b86a00; --amber-ink: #ffffff;
+    --ok: #0b6b58; --err: #b3263a; --warn: #8a4b00;
+    --chip: #e9eaf6; --chip-ink: #343960;
+    --ok-chip: #d5f3ec; --ok-chip-ink: #0b5446;
+    --mark-bg: #ffdca3; --mark-ink: #1c1f38;
+    --piece-off: #dddff0; --piece-on: #c97a0a;
+    --focus: #b86a00;
+    --src-local: #c97a0a; --src-swarm: #13917a; --src-dht: #7a55d8;
   }
 }
 
@@ -59,8 +61,8 @@ input:focus-visible, select:focus-visible { outline-offset: 0; }
 }
 .brand { font-weight: 700; letter-spacing: .01em; display: flex; align-items: center; gap: .5rem; }
 .brand::before {
-  content: ""; width: 1.15rem; height: 1.15rem; border-radius: 5px;
-  background: linear-gradient(135deg, var(--src-local) 0 62%, var(--amber) 62% 100%);
+  content: ""; width: 1.6rem; height: 1.6rem;
+  background: url("/static/favicon.svg") center / contain no-repeat;
 }
 .version { color: var(--muted); font-weight: 400; font-size: .8rem; }
 .version.offline { color: var(--err); font-weight: 600; }
