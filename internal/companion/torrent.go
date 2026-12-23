@@ -2,9 +2,12 @@ package companion
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/anacrolix/torrent/bencode"
 	"github.com/anacrolix/torrent/metainfo"
@@ -27,11 +30,17 @@ func WriteCompanionFiles(dir string, idx CompanionIndex) (string, *metainfo.Meta
 	if err != nil {
 		return "", nil, err
 	}
-	jsonPath := filepath.Join(dir, CompanionFileName(idx.Publisher))
+	// The on-disk path is content-addressed while the torrent's info name stays
+	// CompanionFileName: the engine seeds from the real basename, so each
+	// snapshot keeps its own backing file. A fixed path would let a newer
+	// snapshot overwrite the file that still backs the advertised (previous)
+	// infohash, failing every piece hash until the pointer is republished.
+	sum := sha256.Sum256(payload)
+	jsonPath := filepath.Join(dir, hex.EncodeToString(sum[:8])+"."+CompanionFileName(idx.Publisher))
 	if err := atomicWrite(jsonPath, payload); err != nil {
 		return "", nil, err
 	}
-	mi, err := buildMetaInfoForFile(filepath.Base(jsonPath), payload)
+	mi, err := buildMetaInfoForFile(CompanionFileName(idx.Publisher), payload)
 	if err != nil {
 		return "", nil, err
 	}
@@ -77,4 +86,24 @@ func atomicWrite(path string, data []byte) error {
 		return fmt.Errorf("companion: rename %q: %w", path, err)
 	}
 	return nil
+}
+
+// sweepSnapshots deletes the payload files of superseded snapshots from dir,
+// keeping keep (the file backing the advertised seed; may be ""). Only files
+// WriteCompanionFiles could have produced are touched.
+func sweepSnapshots(dir, publisher, keep string) {
+	suffix := "." + CompanionFileName(publisher)
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range ents {
+		n := e.Name()
+		if e.IsDir() || !strings.HasSuffix(n, suffix) {
+			continue
+		}
+		if p := filepath.Join(dir, n); p != keep {
+			_ = os.Remove(p)
+		}
+	}
 }

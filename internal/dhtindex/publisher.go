@@ -18,6 +18,8 @@ type PublishTask struct {
 	Seeders   int
 	FileCount int
 	SizeBytes int64
+
+	seq uint64 // stamped by Submit; lets Retract invalidate queued tasks
 }
 
 // PublisherOptions tunes the worker and the backend beneath it. RefreshInterval
@@ -68,10 +70,13 @@ type Publisher struct {
 	backend RecordBackend
 	opts    PublisherOptions
 
-	tasks    chan PublishTask
-	stopOnce sync.Once
-	stopCh   chan struct{}
-	wg       sync.WaitGroup
+	tasks     chan PublishTask
+	mu        sync.Mutex        // guards seq and retracted
+	seq       uint64            // last sequence stamped on a submitted task
+	retracted map[string]uint64 // infohash -> seq at Retract: tasks with seq <= it are stale
+	stopOnce  sync.Once
+	stopCh    chan struct{}
+	wg        sync.WaitGroup
 }
 
 // NewPublisher constructs a worker over backend. log may be nil.
@@ -86,11 +91,12 @@ func NewPublisher(backend RecordBackend, opts PublisherOptions, log *slog.Logger
 		opts.QueueSize = 64
 	}
 	return &Publisher{
-		log:     log,
-		backend: backend,
-		opts:    opts,
-		tasks:   make(chan PublishTask, opts.QueueSize),
-		stopCh:  make(chan struct{}),
+		log:       log,
+		backend:   backend,
+		opts:      opts,
+		tasks:     make(chan PublishTask, opts.QueueSize),
+		retracted: map[string]uint64{},
+		stopCh:    make(chan struct{}),
 	}
 }
 
@@ -120,6 +126,10 @@ func (p *Publisher) Submit(task PublishTask) {
 	if p == nil {
 		return
 	}
+	p.mu.Lock()
+	p.seq++
+	task.seq = p.seq
+	p.mu.Unlock()
 	select {
 	case p.tasks <- task:
 	default:
@@ -133,6 +143,11 @@ func (p *Publisher) Retract(ih [20]byte) {
 	if p == nil {
 		return
 	}
+	// Tombstone first: a task already queued or in flight for this infohash is
+	// stale and must not re-add the hit after the backend scrub below.
+	p.mu.Lock()
+	p.retracted[string(ih[:])] = p.seq
+	p.mu.Unlock()
 	if err := p.backend.Retract(context.Background(), ih); err != nil {
 		p.log.Warn("dhtindex.publisher.retract_err", "err", err)
 	}
@@ -178,6 +193,25 @@ func (p *Publisher) run() {
 	}
 }
 
+// nameKeywords is token.Tokenize with unpublishable tokens (over the BEP-44
+// salt cap, e.g. an unspaced CJK name) filtered out BEFORE the 8-keyword cap, so
+// they neither fail every refresh nor use up slots. Publisher and Lookup both
+// derive keywords through it, so they stay in agreement. contracts/token is
+// frozen and untouched.
+func nameKeywords(s string) []string {
+	all := token.TokenizeAll(s)
+	out := all[:0:0]
+	for _, t := range all {
+		if len(t) <= dhtschema.MaxSaltBytes {
+			out = append(out, t)
+		}
+	}
+	if len(out) > token.MaxKeywordsPerTorrent {
+		out = out[:token.MaxKeywordsPerTorrent]
+	}
+	return out
+}
+
 // handleTask tokenizes the torrent NAME (name-only invariant — content tokens
 // never reach Layer D) and hands the ≤8 keywords plus the hit to the backend.
 func (p *Publisher) handleTask(ctx context.Context, task PublishTask) {
@@ -185,8 +219,11 @@ func (p *Publisher) handleTask(ctx context.Context, task PublishTask) {
 		p.log.Debug("dhtindex.publisher.bad_infohash", "len", len(task.InfoHash))
 		return
 	}
-	keywords := token.Tokenize(task.Name)
+	keywords := nameKeywords(task.Name)
 	if len(keywords) == 0 {
+		return
+	}
+	if p.isRetracted(task) {
 		return
 	}
 	hit := dhtschema.KeywordHit{
@@ -199,4 +236,21 @@ func (p *Publisher) handleTask(ctx context.Context, task PublishTask) {
 	if err := p.backend.Publish(ctx, keywords, hit); err != nil && ctx.Err() == nil {
 		p.log.Warn("dhtindex.publisher.publish_err", "err", err)
 	}
+	// A Retract that landed while Publish was running may have scrubbed before
+	// the hit was added; scrub again so the removed torrent is not re-announced.
+	if p.isRetracted(task) {
+		var ih [20]byte
+		copy(ih[:], task.InfoHash)
+		if err := p.backend.Retract(ctx, ih); err != nil {
+			p.log.Warn("dhtindex.publisher.retract_err", "err", err)
+		}
+	}
+}
+
+// isRetracted reports whether task was submitted at or before a Retract of its
+// infohash. A task submitted after the Retract (a re-added torrent) is live.
+func (p *Publisher) isRetracted(task PublishTask) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return task.seq <= p.retracted[string(task.InfoHash)] && p.retracted[string(task.InfoHash)] != 0
 }

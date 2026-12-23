@@ -84,6 +84,7 @@ type Publisher struct {
 	lastError      string
 	publishedCount int
 	lastSeededIH   [20]byte // the companion seed torrent currently held (zero = none)
+	lastSeededPath string   // file backing lastSeededIH; must outlive the seed it serves
 	// lastContentFP fingerprints the last-published CORPUS (torrents + content,
 	// excluding the timestamp); lastGeneratedAt is the timestamp that went with
 	// it. When a rebuild's content is unchanged, the publisher reuses that
@@ -267,6 +268,12 @@ func (p *Publisher) refreshOnce(parent context.Context) {
 		advertised := p.lastSeededIH
 		p.mu.Unlock()
 		if [20]byte(infoHash) != advertised {
+			defer func() {
+				p.mu.Lock()
+				keep := p.lastSeededPath
+				p.mu.Unlock()
+				sweepSnapshots(p.opts.Dir, idx.Publisher, keep)
+			}()
 			if derr := p.seeder.DropTorrent([20]byte(infoHash)); derr != nil {
 				p.log.Debug("companion.publisher.drop_orphan_warn", "err", derr)
 			}
@@ -280,12 +287,14 @@ func (p *Publisher) refreshOnce(parent context.Context) {
 	p.mu.Lock()
 	prev := p.lastSeededIH
 	p.lastSeededIH = [20]byte(infoHash)
+	p.lastSeededPath = jsonPath
 	p.mu.Unlock()
 	if prev != ([20]byte{}) && prev != [20]byte(infoHash) {
 		if err := p.seeder.DropTorrent(prev); err != nil {
 			p.log.Debug("companion.publisher.drop_warn", "err", err)
 		}
 	}
+	sweepSnapshots(p.opts.Dir, idx.Publisher, jsonPath)
 	p.recordSuccess(infoHash.HexString())
 	p.log.Info("companion.publisher.refreshed", "infohash", infoHash.HexString(), "torrents", len(idx.Torrents))
 }

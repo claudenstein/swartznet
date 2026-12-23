@@ -97,12 +97,34 @@ func create(path string) (*Identity, error) {
 	if err != nil {
 		return nil, fmt.Errorf("identity: generate: %w", err)
 	}
-	if err := os.WriteFile(path, priv, KeyFilePerms); err != nil {
+	// Write a private temp file, then link it into place: link fails with
+	// EEXIST rather than replacing, so a racing first start (daemon + CLI)
+	// never overwrites the key the other process already holds, and a crash
+	// never leaves a truncated key file at the final path.
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
 		return nil, fmt.Errorf("identity: write %q: %w", path, err)
 	}
-	// WriteFile's mode is umask-subject; the load gate demands exactly 0600.
-	if err := os.Chmod(path, KeyFilePerms); err != nil {
-		return nil, fmt.Errorf("identity: chmod %q: %w", path, err)
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	_, werr := f.Write(priv)
+	if werr == nil {
+		werr = f.Chmod(KeyFilePerms) // CreateTemp is 0600 already; guards odd filesystems
+	}
+	if werr == nil {
+		werr = f.Sync()
+	}
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		return nil, fmt.Errorf("identity: write %q: %w", path, werr)
+	}
+	if err := os.Link(tmp, path); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return loadFromDisk(path) // lost the race: adopt the winner's key
+		}
+		return nil, fmt.Errorf("identity: write %q: %w", path, err)
 	}
 	return &Identity{
 		PrivateKey: priv,
