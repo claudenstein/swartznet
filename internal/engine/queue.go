@@ -49,11 +49,11 @@ func (h *Handle) isActive() bool {
 	if info == nil {
 		return true
 	}
-	if h.T.BytesMissing() <= 0 {
-		return false
-	}
+	// Active only while a SELECTED file (non-None) is still incomplete. Using
+	// BytesMissing here would count deselected files too, so a torrent whose
+	// ticked files are all done would hold its slot forever.
 	for _, f := range h.T.Files() {
-		if f.Priority() != torrent.PiecePriorityNone {
+		if f.Priority() != torrent.PiecePriorityNone && f.BytesCompleted() < f.Length() {
 			return true
 		}
 	}
@@ -61,10 +61,15 @@ func (h *Handle) isActive() bool {
 }
 
 // countActive counts slot-occupying torrents. Caller holds promoteMu.
-func (e *Engine) countActive() int {
+func (e *Engine) countActive() int { return e.countActiveExcluding(nil) }
+
+// countActiveExcluding is countActive without skip: a handle deciding whether
+// IT fits must not count itself against the cap (a resumed torrent would
+// otherwise queue behind itself with cap=1).
+func (e *Engine) countActiveExcluding(skip *Handle) int {
 	n := 0
 	for _, h := range e.Torrents() {
-		if h.isActive() {
+		if h != skip && h.isActive() {
 			n++
 		}
 	}
@@ -82,48 +87,30 @@ func (e *Engine) queueOrActivate(h *Handle) {
 	}
 	e.promoteMu.Lock()
 	defer e.promoteMu.Unlock()
-	if e.maxActiveDownloads == 0 || e.countActive() < e.maxActiveDownloads {
+	if e.maxActiveDownloads == 0 || e.countActiveExcluding(h) < e.maxActiveDownloads {
 		e.activateDownload(h)
 		return
 	}
 	h.setQueued(true)
-	// Gate the queued torrent at the anacrolix level, not ONLY via None
-	// priorities: a later SetFilePriority could raise a file above None and
-	// resume downloading outside the cap (None priorities are the only other
-	// gate). DisallowDataDownload suppresses piece requests regardless of file
-	// priority; activateDownload re-allows it on promotion. Belt-and-suspenders
-	// with the None reset below.
-	h.T.DisallowDataDownload()
-	// A previously-activated handle (e.g. resumed over a full cap) must not
-	// keep downloading from the queue: reset its priorities — promotion
-	// re-flips them. Without this, a resume-over-cap torrent transfers
-	// outside the cap while countActive no longer counts it.
-	if h.T.Info() != nil {
-		for _, f := range h.T.Files() {
-			f.SetPriority(torrent.PiecePriorityNone)
-		}
-	}
+	// reconcile zeroes the file priorities and THEN disallows data download
+	// (the order matters, see reconcile), so a resume-over-cap torrent cannot
+	// keep transferring outside the cap. The user's selection stays in the
+	// handle and returns on promotion.
+	h.reconcile()
 	e.log.Info("engine.torrent_queued", "info_hash", h.InfoHashHex())
 }
 
-// activateDownload flips every file to Normal priority — NEVER DownloadAll:
-// anacrolix keeps two priority surfaces and DownloadAll leaves File.Priority
-// stuck at "none" in snapshots. Paused handles are refused with queued state
-// untouched so a later Resume can promote.
+// activateDownload lifts the queue gate and applies the user's per-file
+// selection (default Normal) — NEVER DownloadAll: anacrolix keeps two priority
+// surfaces and DownloadAll leaves File.Priority stuck at "none" in snapshots.
+// Paused handles are refused with queued state untouched so a later Resume can
+// promote.
 func (e *Engine) activateDownload(h *Handle) {
 	if h.isPaused() {
 		return
 	}
-	// Re-allow data download: a queued torrent had it disallowed as a cap gate
-	// (queueOrActivate); a directly-activated one is already allowed (no-op).
-	h.T.AllowDataDownload()
 	h.setQueued(false)
-	if h.T.Info() == nil {
-		return // autoDownload flips after metadata arrives
-	}
-	for _, f := range h.T.Files() {
-		f.SetPriority(torrent.PiecePriorityNormal)
-	}
+	h.reconcile() // re-allows download; a no-op on files before metadata arrives
 }
 
 // promoteQueued promotes queued torrents FIFO by queue order while slots are

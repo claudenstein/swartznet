@@ -152,21 +152,21 @@ func TestPeerTrackerRefcount(t *testing.T) {
 	pt.add(addr, pcB)
 
 	// First release must NOT be the last (the survivor keeps sn_search state).
-	if pt.remove(addr) {
+	if pt.remove(addr, pcB) {
 		t.Fatal("first remove reported last while a conn was still live")
 	}
-	if pt.get(addr) == nil {
-		t.Fatal("live conn lost after first remove")
+	if pt.get(addr) != pcA {
+		t.Fatal("get does not return the surviving conn after the newest closed")
 	}
 	// Second release IS the last.
-	if !pt.remove(addr) {
+	if !pt.remove(addr, pcA) {
 		t.Fatal("second remove did not report last")
 	}
 	if pt.get(addr) != nil {
 		t.Fatal("addr still tracked after last remove")
 	}
 	// An extra remove on a gone addr is a safe no-op (false).
-	if pt.remove(addr) {
+	if pt.remove(addr, pcA) {
 		t.Fatal("remove on absent addr reported last")
 	}
 }
@@ -176,8 +176,9 @@ func TestPeerTrackerRefcount(t *testing.T) {
 func TestPeerTrackerSingleConnStillWorks(t *testing.T) {
 	pt := newPeerTracker()
 	const addr = "10.0.0.2:6881"
-	pt.add(addr, &torrent.PeerConn{})
-	if !pt.remove(addr) {
+	pc := &torrent.PeerConn{}
+	pt.add(addr, pc)
+	if !pt.remove(addr, pc) {
 		t.Fatal("single conn: first remove must be last")
 	}
 }

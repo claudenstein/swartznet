@@ -230,6 +230,11 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*Engine, err
 	// PeerConnAdded: advertise sn_search in OUR outbound m dict + record the
 	// conn. A vanilla peer just sees an ignorable name it does not list back.
 	tc.Callbacks.PeerConnAdded = append(tc.Callbacks.PeerConnAdded, func(pc *torrent.PeerConn) {
+		// BEP-27: a private torrent's peers never learn we speak sn_search and are
+		// never registered for gossip.
+		if connPrivate(pc) {
+			return
+		}
 		pc.LocalLtepProtocolMap.AddUserProtocol(extName)
 		addr := pc.RemoteAddr.String()
 		swarm.NotePeerAdded(addr)
@@ -239,6 +244,9 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*Engine, err
 	// (present with a non-zero id). This is the ONLY place a PeerToken is
 	// minted — from the m dict, never from a peer_announce.
 	tc.Callbacks.ReadExtendedHandshake = func(pc *torrent.PeerConn, hs *pp.ExtendedHandshakeMessage) {
+		if connPrivate(pc) {
+			return
+		}
 		id := hs.M[extName]
 		swarm.OnRemoteHandshake(pc.RemoteAddr.String(), id != 0, int(id))
 	}
@@ -249,7 +257,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*Engine, err
 	tc.Callbacks.PeerConnReadExtensionMessage = append(tc.Callbacks.PeerConnReadExtensionMessage,
 		func(ev torrent.PeerConnReadExtensionMessageEvent) {
 			name, _, err := ev.PeerConn.LocalLtepProtocolMap.LookupId(ev.ExtensionNumber)
-			if err != nil || name != extName {
+			if err != nil || name != extName || connPrivate(ev.PeerConn) {
 				return
 			}
 			select {
@@ -273,7 +281,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*Engine, err
 		// otherwise closing one torrent's conn would wipe sn_search support,
 		// rate-limit, and ban accounting for the peer still connected on the
 		// other torrent.
-		if peers.remove(addr) {
+		if peers.remove(addr, pc) {
 			swarm.OnPeerClosed(addr)
 		}
 	}
@@ -527,7 +535,7 @@ func (e *Engine) PauseTorrent(ihHex string) error {
 	if !h.setPaused(true) {
 		return nil
 	}
-	h.T.DisallowDataDownload()
+	h.reconcile() // priorities to None, then download disallowed
 	h.T.DisallowDataUpload()
 	e.log.Info("engine.torrent_paused", "info_hash", h.InfoHashHex())
 	e.persistState(h)
@@ -544,7 +552,7 @@ func (e *Engine) ResumeTorrent(ihHex string) error {
 	if !h.setPaused(false) {
 		return nil
 	}
-	h.T.AllowDataDownload()
+	// Download stays gated until queueOrActivate decides slot vs queue.
 	h.T.AllowDataUpload()
 	e.log.Info("engine.torrent_resumed", "info_hash", h.InfoHashHex())
 	e.persistState(h)

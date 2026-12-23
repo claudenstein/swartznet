@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/metainfo"
+	"github.com/anacrolix/torrent/storage"
 
 	"github.com/swartznet/swartznet/internal/dhtindex"
 )
@@ -137,17 +139,45 @@ func (e *Engine) addCompanionInfoHash(ih metainfo.Hash) (*Handle, error) {
 		e.mu.Unlock()
 		return nil, fmt.Errorf("engine: closed")
 	}
-	t, _ := e.client.AddTorrentInfoHash(ih)
+	// Fetch into a directory of its own: the info dict (and so the file name) is
+	// attacker-controlled, and the default storage would write it straight into
+	// DataDir, where a name such as "session.json" overwrites the node's state.
+	spec := &torrent.TorrentSpec{}
+	spec.InfoHash = ih
+	spec.Storage = storage.NewFileOpts(storage.NewFileClientOpts{
+		ClientBaseDir:   e.companionFetchDir(ih),
+		PieceCompletion: storage.NewMapPieceCompletion(),
+	})
+	t, _, err := e.client.AddTorrentSpec(spec)
+	if err != nil {
+		e.mu.Unlock()
+		return nil, fmt.Errorf("engine: companion add: %w", err)
+	}
 	h, _ := e.registerLockedCompanion(t)
 	e.mu.Unlock()
 	return h, nil
+}
+
+// companionFetchDir is the private download directory of one fetched companion
+// torrent. It sits under the companion dir (or, without one, a dot-directory of
+// DataDir) and is keyed by infohash, so no hostile name can reach a file the
+// node or the user owns.
+func (e *Engine) companionFetchDir(ih metainfo.Hash) string {
+	switch {
+	case e.cfg.CompanionDir != "":
+		return filepath.Join(e.cfg.CompanionDir, "fetched", ih.HexString())
+	case e.cfg.DataDir != "":
+		return filepath.Join(e.cfg.DataDir, ".companion-fetch", ih.HexString())
+	default:
+		return filepath.Join(os.TempDir(), "swartznet-companion-fetch", ih.HexString())
+	}
 }
 
 // unsafeCompanionName rejects a filename that could escape DataDir or is
 // otherwise unusable. Backslash is included so a Windows-authored manifest
 // cannot smuggle a separator.
 func unsafeCompanionName(name string) bool {
-	return name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`)
+	return name == "" || name == "." || name == ".." || strings.HasPrefix(name, ".") || strings.ContainsAny(name, `/\`)
 }
 
 // validateCompanionInfo enforces the fail-closed bounds on an untrusted
@@ -280,7 +310,7 @@ func (e *Engine) FetchCompanionTorrent(ctx context.Context, infohash [20]byte) (
 		}
 	}
 	// BestName matches the filename anacrolix's default path maker joins under
-	// DataDir (see validateCompanionInfo), so the returned path is exactly
+	// the fetch directory (see validateCompanionInfo), so the returned path is exactly
 	// where the single file was written.
-	return filepath.Join(e.cfg.DataDir, info.BestName()), nil
+	return filepath.Join(e.companionFetchDir(h.T.InfoHash()), info.BestName()), nil
 }

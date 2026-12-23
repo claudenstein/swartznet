@@ -411,7 +411,10 @@ func (e *Engine) upgradeMagnetSession(h *Handle) {
 	skip := false
 	for _, ent := range e.sess.list() {
 		if ent.InfoHash == ihHex {
-			if ent.TorrentFile != "" || ent.AddedVia == "file" || ent.AddedVia == "metainfo" {
+			// A named copy only counts while it is still on disk: a restore that
+			// fell back to the magnet leaves the stale name behind, and the copy
+			// must then be written again.
+			if ent.AddedVia == "file" || ent.AddedVia == "metainfo" || e.sessionCopyPresent(ent.TorrentFile) {
 				skip = true
 			}
 			break
@@ -445,4 +448,13 @@ func (e *Engine) upgradeMagnetSession(h *Handle) {
 	if !existed {
 		_ = os.Remove(filepath.Join(e.sess.torrentsDir, tname))
 	}
+}
+
+// sessionCopyPresent reports whether the named torrents/ copy exists as a file.
+func (e *Engine) sessionCopyPresent(name string) bool {
+	if name == "" || name != filepath.Base(name) {
+		return false
+	}
+	st, err := os.Stat(filepath.Join(e.sess.torrentsDir, name))
+	return err == nil && st.Mode().IsRegular() && st.Size() > 0
 }

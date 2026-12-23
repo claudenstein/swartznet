@@ -22,6 +22,18 @@ type Handle struct {
 	rvCommunity bool // a PRIVATE community rendezvous swarm: untrusted (PEX) peers are never dialed in it
 	queueOrder  int64
 	signedBy    string
+	// prio holds the user's per-file overrides (index -> priority); a file
+	// absent from the map wants Normal. It is the single source of truth for
+	// what each file SHOULD download: pause, queue, promote, resume and restart
+	// only gate it (reconcile), they never overwrite it.
+	prio map[int]torrent.PiecePriority
+	// mintedAt is the unix time stamped on this torrent's Aggregate records
+	// (0 = not minted yet). Persisted so a restart re-mints the same ElementIDs.
+	mintedAt int64
+
+	// gateMu serialises reconcile so two goroutines cannot interleave the
+	// anacrolix priority/gate calls and leave the torrent half-gated.
+	gateMu sync.Mutex
 
 	removed    chan struct{}
 	removeOnce sync.Once
@@ -94,6 +106,128 @@ func (h *Handle) setQueued(v bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.queued = v
+}
+
+// isPrivate reports whether the torrent carries the BEP-27 private flag. False
+// until metadata is known (callers that need certainty re-check after GotInfo).
+func (h *Handle) isPrivate() bool {
+	info := h.T.Info()
+	return info != nil && info.Private != nil && *info.Private
+}
+
+// desiredPriority is what file i should download at when the torrent is ungated.
+func (h *Handle) desiredPriority(i int) torrent.PiecePriority {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if p, ok := h.prio[i]; ok {
+		return p
+	}
+	return torrent.PiecePriorityNormal
+}
+
+func (h *Handle) setDesiredPriority(i int, p torrent.PiecePriority) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if p == torrent.PiecePriorityNormal {
+		delete(h.prio, i)
+		return
+	}
+	if h.prio == nil {
+		h.prio = make(map[int]torrent.PiecePriority)
+	}
+	h.prio[i] = p
+}
+
+// encodePriorities renders the overrides compactly for the session manifest:
+// one char per file up to the last override ('x' none, 'h' high, 'n' normal).
+// "" means every file is Normal.
+func (h *Handle) encodePriorities() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	last := -1
+	for i := range h.prio {
+		if i > last {
+			last = i
+		}
+	}
+	if last < 0 {
+		return ""
+	}
+	b := make([]byte, last+1)
+	for i := range b {
+		b[i] = 'n'
+		if p, ok := h.prio[i]; ok {
+			if p == torrent.PiecePriorityNone {
+				b[i] = 'x'
+			} else {
+				b[i] = 'h'
+			}
+		}
+	}
+	return string(b)
+}
+
+// decodePriorities is the inverse of encodePriorities; unknown chars mean Normal.
+func decodePriorities(s string) map[int]torrent.PiecePriority {
+	var m map[int]torrent.PiecePriority
+	for i, c := range s {
+		var p torrent.PiecePriority
+		switch c {
+		case 'x':
+			p = torrent.PiecePriorityNone
+		case 'h':
+			p = torrent.PiecePriorityHigh
+		default:
+			continue
+		}
+		if m == nil {
+			m = make(map[int]torrent.PiecePriority)
+		}
+		m[i] = p
+	}
+	return m
+}
+
+// reconcile drives anacrolix to the state the handle's flags ask for. Gated
+// (paused or queued): every file goes to None FIRST, then data download is
+// disallowed — anacrolix panics (and leaves its client lock held) if a file
+// priority changes while download is disallowed, so no SetPriority may ever run
+// in that state. Ungated: download is re-allowed FIRST, then the user's
+// per-file selection is applied. Idempotent; state is re-read under gateMu so
+// concurrent callers converge on the latest flags.
+func (h *Handle) reconcile() {
+	if h.isRendezvous() {
+		return // a meeting point stays gated for life (AddRendezvous)
+	}
+	h.gateMu.Lock()
+	defer h.gateMu.Unlock()
+	info := h.T.Info()
+	if h.isPaused() || h.isQueued() {
+		if info != nil {
+			for _, f := range h.T.Files() {
+				if f.Priority() != torrent.PiecePriorityNone {
+					f.SetPriority(torrent.PiecePriorityNone)
+				}
+			}
+		}
+		h.T.DisallowDataDownload()
+		return
+	}
+	h.T.AllowDataDownload()
+	if info == nil {
+		return // autoDownload applies the selection once metadata arrives
+	}
+	for i, f := range h.T.Files() {
+		if want := h.desiredPriority(i); f.Priority() != want {
+			f.SetPriority(want)
+		}
+	}
+}
+
+func (h *Handle) getMintedAt() int64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.mintedAt
 }
 
 func (h *Handle) isIndexing() bool {
@@ -235,6 +369,8 @@ func (e *Engine) registerLockedRestore(t *torrent.Torrent, paused bool, restore 
 	if restore != nil {
 		h.indexing = restore.Indexing
 		h.signedBy = restore.SignedBy
+		h.prio = decodePriorities(restore.FilePriorities)
+		h.mintedAt = restore.MintedAt
 		h.queueOrder = restore.QueueOrder
 		if e.nextQueueOrder < restore.QueueOrder {
 			e.nextQueueOrder = restore.QueueOrder
@@ -258,6 +394,12 @@ func (e *Engine) registerLockedRestore(t *torrent.Torrent, paused bool, restore 
 // poorly-seeded infohash) was left permanently un-downloadable (priorities stuck
 // at None) with no automatic recovery.
 func (e *Engine) autoDownload(h *Handle) {
+	// A companion bookkeeping torrent is outside the download queue: the fetch
+	// path downloads it itself and a seeded one is already complete. Letting the
+	// queue gate it would zero the fetch's priorities.
+	if h.companion {
+		return
+	}
 	select {
 	case <-h.T.GotInfo():
 	case <-e.bgCtx.Done():
