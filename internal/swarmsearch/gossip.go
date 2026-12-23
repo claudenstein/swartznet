@@ -34,7 +34,8 @@ func (p *Protocol) handleSnPeers(addr string, payload []byte) {
 	allowed := ps.peersBucket.allow(p.now(), snPeersBurst, snPeersRefillEvery)
 	p.mu.Unlock()
 	if !allowed {
-		p.ban.Add(addr, ScoreRateLimited)
+		// Dropped, not charged: released v0.9.x nodes send one frame per newly
+		// gossip-capable peer with no pacing, so a burst of joins is honest.
 		return
 	}
 	addrs, err := ltepwire.DecodeSnPeers(payload)

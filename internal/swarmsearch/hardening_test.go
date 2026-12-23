@@ -202,8 +202,9 @@ func TestSnPeersRateLimitedAndDeduped(t *testing.T) {
 	if got := len(sink.snapshot()); got > snPeersBurst {
 		t.Fatalf("sink received %d addresses from 101 frames, want <= burst %d", got, snPeersBurst)
 	}
-	if p.ban.Score("8.8.8.8:2") == 0 {
-		t.Fatal("excess sn_peers frames were not charged")
+	// v0.9.x senders do not pace, so the excess must not walk them to a ban.
+	if got := p.ban.Score("8.8.8.8:2"); got != 0 {
+		t.Fatalf("excess sn_peers frames were charged %d", got)
 	}
 }
 

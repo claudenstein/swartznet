@@ -102,8 +102,8 @@ periodically thereafter (the reference implementation: on a low-frequency timer)
 Receivers SHOULD rate-limit inbound `sn_peers` per peer and MUST bound the work a
 single frame can trigger (the 32-cap does this on the wire; deduplication against
 already-known peers does it downstream). The reference implementation allows a
-burst of 10 frames per peer, then one per 2 s; excess frames are dropped and
-charged (`ScoreRateLimited`). Each address handed to the rendezvous swarms is
+burst of 10 frames per peer, then one per 2 s; excess frames are dropped
+without a charge, because earlier releases do not pace what they send. Each address handed to the rendezvous swarms is
 remembered for 10 minutes (bounded set), so a repeated address is not
 re-introduced. A frame that arrives before the sender's `peer_announce` (frames
 are processed concurrently) is dropped without a charge.

@@ -387,3 +387,13 @@ Each maps a SPEC §7 question to the default the architecture adopts. Full conte
     `gossipedTo` latched forever, so it never learned later arrivals. Fix: dropped the latch; when a peer NEWLY
     advertises BitPeerGossip, re-broadcast the peer list to EVERY capable peer (`gossipToAllLocked`), so early peers
     learn late ones. Regression: `TestGossipRebroadcastsToEarlyPeers`.
+
+## 2026-12-23 Wire review hardening (swarmsearch)
+
+- Ban keying stays ip:port (keying by IP would ban every honest peer behind a NAT/CGNAT; multi-node tests share 127.0.0.1). The leak is fixed by sweeping expired bans and capping the table at 8192. The per-IP limit applies only to sync_begin. Disconnect-on-ban needs engine support.
+- Total semantics: Total is the number of hits the responder actually reports. Receivers accept Total>0 with empty hits, because v0.9.x responders emit it.
+- Rate limits are sized from our own send rates (peer_announce burst 4, +1/15 s; sn_peers burst 10, +1/2 s; gossip re-broadcast once per connection). Review addition: our sender paces sn_peers per recipient at burst 8, 1 per 2 s and defers the excess, so an honest burst of peer joins stays under the receiver's limit. Excess peer_announce frames are charged ScoreRateLimited; excess sn_peers frames are only dropped, because released v0.9.x nodes do not pace them.
+- Not-yet-announced peers: sn_peers and sync frames before peer_announce are dropped uncharged, because frames are dispatched one goroutine each and order is not preserved.
+- RecordCache has two classes: Add = local, AddForeign = from a peer. Foreign records are evicted first, never displace local ones, and are quota'd per publisher (default cap/10). Ingest accepts T in [now-30d, now+1d]. VerifyPoW enforcement and persistence are not done.
+- Prerequisite of Slice 12: the admission endorser identity is unauthenticated and the endorsements/observed maps are unbounded. Do not wire SetEndorsementSink / SetIndexerSink in production until the pk is authenticated and the maps are capped.
+- RIBLT capacity: the contracts/riblt mapping is frozen. Practical ceiling is about 600-900 differing records in 2000 symbols; SyncSession.Partial() reports an incomplete result.

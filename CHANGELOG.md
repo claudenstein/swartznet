@@ -9,6 +9,26 @@ format follows [Keep a Changelog][kac]; the project follows
 
 ## Unreleased
 
+### Fixed — full review with adversarial verification (2026-12-23)
+
+- Layer D: refresh now re-announces every keyword (oldest first) so entries no longer lapse past the 2h BEP-44 TTL on large manifests.
+- Layer D: keywords over 64 bytes (e.g. unspaced CJK names) are skipped instead of failing every refresh and breaking queries.
+- Layer D: removing a torrent now cancels any queued or in-flight publish, so it is not re-announced.
+- Layer D: a refreshed hit is moved to the newest manifest slot and can no longer evict itself.
+- Companion: each snapshot has its own content-addressed backing file, so a failed pointer put no longer breaks the still-advertised seed. The decompression cap is lowered to 256 MiB with streaming decode.
+- Trust list and reputation tracker: concurrent saves can no longer persist a stale snapshot. Reputation load tolerates null records and uppercase keys.
+- Identity: first-run key creation can no longer overwrite a key created by a racing process. It falls back to an O_EXCL create on filesystems without hard links.
+- Docs: signing protocol error taxonomy and API names corrected.
+- Fixed: a responder with content sharing off no longer reports a total larger than the hits it returns; askers no longer ban such honest peers after 10 queries, and too-short queries are rejected locally instead of getting the asker banned.
+- Fixed: result hits from peers are normalised on decode (rank, counters, name length), so a hostile peer cannot skew merged rankings.
+- Security: rate limits on peer_announce and sn_peers, sn_peers address dedup, gossip re-broadcast once per connection, a global sync-session cap and a per-IP sync_begin limit.
+- Fixed: our own sn_peers frames are paced per recipient below the receiver's limit (excess deferred, not dropped), so a burst of peers joining no longer gets an honest node charged and banned.
+- Security: the record cache no longer lets peer records push out our own, enforces a per-publisher quota, and drops records dated outside 30 days past to 1 day future.
+- Fixed: peer address filter now also rejects CGNAT, reserved, benchmarking, NAT64, 6to4 and documentation ranges.
+- Fixed: the misbehavior ban table is swept and bounded instead of growing with every ephemeral port.
+- Fixed: feature frames that race ahead of a peer's announce are dropped instead of charged.
+- Changed: a sync responder stops at the negotiated max_bytes; SyncSession.Partial() reports an incomplete reconciliation.
+
 ### Changed — native GUI redesign (2026-12-23)
 
 - New look and layout: a sidebar with live rates, an indigo and amber palette, a
