@@ -2,6 +2,7 @@ package swarmsearch
 
 import (
 	"encoding/hex"
+	"sort"
 	"strings"
 
 	"github.com/swartznet/swartznet/contracts/ltepwire"
@@ -84,12 +85,15 @@ func (p *Protocol) handleQuery(addr string, payload []byte, reply ReplyFunc) {
 
 	p.mu.Lock()
 	searcher := p.searcher
+	membership := p.membership
 	p.mu.Unlock()
 	caps := p.caps().Sharing
 
-	// ShareLocal 0 (off) and 1 (swarm-only, no membership filter) both fail
-	// CLOSED; only ShareLocal 2 (full local) serves.
-	if searcher == nil || caps.ShareLocal != 2 {
+	// ShareLocal 2 serves the full index; 1 serves only the torrents this very
+	// peer is connected to us for. Everything else — including level 1 without a
+	// membership source — fails CLOSED.
+	restrict := caps.ShareLocal == 1
+	if searcher == nil || (caps.ShareLocal != 2 && !(restrict && membership != nil)) {
 		p.sendReject(reply, q.TxID, ltepwire.RejectShuttingDown, "searcher_disabled")
 		return
 	}
@@ -106,13 +110,20 @@ func (p *Protocol) handleQuery(addr string, payload []byte, reply ReplyFunc) {
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
-	total, hits, err := searcher.SearchLocal(q.Q, limit)
+	lq := LocalQuery{Q: q.Q, Limit: limit, Restrict: restrict}
+	if restrict {
+		lq.InfoHashes = membership(addr)
+	}
+	total, hits, err := searcher.SearchLocal(lq)
 	if err != nil {
 		p.sendReject(reply, q.TxID, ltepwire.RejectTooExpensive, "local_error")
 		return
 	}
 	if reply == nil {
 		return
+	}
+	if restrict {
+		hits = withoutRelevance(hits)
 	}
 	wireHits := hitsToWire(hits, caps)
 	// Total is the index-wide match count. When policy withholds content-only
@@ -130,6 +141,24 @@ func (p *Protocol) handleQuery(addr string, payload []byte, reply ReplyFunc) {
 	if err := reply(frame); err != nil {
 		p.log.Debug("swarmsearch.reply_err", "addr", addr, "err", err)
 	}
+}
+
+// withoutRelevance strips scores and score-derived order from hits. Relevance is
+// computed with index-wide term statistics, so at ShareLocal level 1 it would
+// hint at how common a term is among torrents the peer does not share with us.
+func withoutRelevance(hits []LocalHit) []LocalHit {
+	out := append([]LocalHit(nil), hits...)
+	for i := range out {
+		out[i].Score = 0
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.InfoHash != b.InfoHash {
+			return a.InfoHash < b.InfoHash
+		}
+		return a.FileIndex < b.FileIndex
+	})
+	return out
 }
 
 // minQueryBytes is the shortest query (after trimming) a responder serves; the
@@ -341,7 +370,7 @@ func (p *Protocol) handlePeerAnnounce(addr string, pa ltepwire.PeerAnnounce) {
 		return
 	}
 	if idxSink != nil {
-		idxSink.NoteGossipIndexer(gotPubkey, "gossip:"+addr)
+		idxSink.NoteGossipIndexer(gotPubkey, netGroup(addr))
 	}
 	if endSink == nil {
 		return

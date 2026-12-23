@@ -321,6 +321,8 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*Engine, err
 	swarm.SetCapabilitySource(func() swarmsearch.Capabilities {
 		return swarmsearch.Capabilities{Sharing: e.Sharing(), Services: e.ServicesMask()}
 	})
+	// ShareLocal level 1 answers only for torrents shared with the asking peer.
+	swarm.SetSwarmMembership(peers.infoHashes)
 	// sn_peers PEX: addresses learned from gossip are introduced to the
 	// rendezvous swarms (the shared-infohash handshake context).
 	swarm.SetPeerSink(swarmPeerSink{eng: e})

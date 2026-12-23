@@ -114,7 +114,7 @@ Bit assignments (from `internal/swarmsearch/services.go`):
 | Bit | Name | Meaning |
 |---|---|---|
 | 0 | `BitShareLocal` | Answers queries against the full local index. |
-| 1 | `BitShareSwarm` | Answers queries only for torrents the responder is currently in the swarm of. Mutually exclusive with bit 0 in practice. |
+| 1 | `BitShareSwarm` | Answers queries only for torrents the responder is currently in the swarm of. Mutually exclusive with bit 0 in practice. The reference implementation applies the strictest reading: only torrents it is connected to the ASKING peer for, on the same remote `ip:port`. A query that matches nothing in that set gets an ordinary empty result (`total` 0). Hits carry `rank` 0 and are not ordered by relevance, because scores depend on index-wide term statistics. |
 | 2 | `BitFileHits` | Returns per-file path matches in addition to torrent-name matches. |
 | 3 | `BitContentHits` | Returns content-level matches (extracted-text snippets). Implies a local content extractor pipeline. |
 | 4 | `BitLayerDPublisher` | Publishes keyword → infohash entries to the BEP-44 DHT (`07-bep-dht-keyword-index-draft.md`). |
@@ -288,7 +288,7 @@ Defined reject codes:
 > **Reject-code overload (documented, not a wire change).** The reference
 > implementation also emits code `4` (`shutting_down`) with the free-form reason
 > string `"searcher_disabled"` when the node is up but local search is turned off
-> (`ShareLocal != 2`) — i.e. it is NOT closing, it simply has no searcher. The
+> (`ShareLocal` 0) — i.e. it is NOT closing, it simply has no searcher. The
 > numeric code set above is deliberately small and `4` is the closest fit
 > ("cannot serve queries right now"); the `reason` string disambiguates. Reject
 > `reason` is free-form and not part of the frozen numeric contract, so interop
@@ -367,8 +367,13 @@ reference implementation itself sends:
   capable" `sn_peers` re-broadcast fires at most once per connection.
 - `sn_peers`: see `13-bep-sn_peers-draft.md`.
 - `sync_begin`: the per-peer bucket above plus a per-IP bucket (0.5/s,
-  burst 8) and a global cap of 16 live sync sessions (a refused begin gets
-  `sync_end` `aborted`, uncharged).
+  burst 8; for IPv6 the bucket is per /64) and a global cap of 16 live sync
+  sessions (a refused begin gets `sync_end` `aborted`, uncharged). At the cap
+  the slots are shared fairly between hosts: a newcomer takes the oldest
+  peer-opened session of the host holding the most, if that host holds at least
+  two more than the newcomer. The evicted peer gets `sync_end` `aborted`,
+  uncharged, and MAY retry. A peer-opened session older than 10 minutes in
+  total, however active, is reaped when the next sync frame arrives.
 
 Frames are dispatched one goroutine each, so a feature frame (`sn_peers`,
 sync) can be processed before the `peer_announce` that enables it. A peer

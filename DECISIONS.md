@@ -395,7 +395,7 @@ Each maps a SPEC §7 question to the default the architecture adopts. Full conte
 - Rate limits are sized from our own send rates (peer_announce burst 4, +1/15 s; sn_peers burst 10, +1/2 s; gossip re-broadcast once per connection). Review addition: our sender paces sn_peers per recipient at burst 8, 1 per 2 s and defers the excess, so an honest burst of peer joins stays under the receiver's limit. Excess peer_announce frames are charged ScoreRateLimited; excess sn_peers frames are only dropped, because released v0.9.x nodes do not pace them.
 - Not-yet-announced peers: sn_peers and sync frames before peer_announce are dropped uncharged, because frames are dispatched one goroutine each and order is not preserved.
 - RecordCache has two classes: Add = local, AddForeign = from a peer. Foreign records are evicted first, never displace local ones, and are quota'd per publisher (default cap/10). Ingest accepts T in [now-30d, now+1d]. VerifyPoW enforcement and persistence are not done.
-- Prerequisite of Slice 12: the admission endorser identity is unauthenticated and the endorsements/observed maps are unbounded. Do not wire SetEndorsementSink / SetIndexerSink in production until the pk is authenticated and the maps are capped.
+- Prerequisite of Slice 12: the admission endorser identity is unauthenticated and the endorsements/observed maps are unbounded. Do not wire SetEndorsementSink, nor SetIndexerSink into admission, until the pk is authenticated and the maps are capped. (SetIndexerSink IS wired to the Layer-D lookup, see "Announced publishers" below.)
 - RIBLT capacity: the contracts/riblt mapping is frozen. Practical ceiling is about 600-900 differing records in 2000 symbols; SyncSession.Partial() reports an incomplete result.
 
 ## 2026-12-23 Engine, index and CLI review hardening
@@ -411,3 +411,28 @@ Each maps a SPEC §7 question to the default the architecture adopts. Full conte
   healthy daemon first to avoid the lock wait.
 - **A snapshot is dropped only after its successor's pointer is out**, for both the
   companion index and the Aggregate tree, each with its own file on disk.
+
+## 2026-12-23 Sharing level 1 and sync slot fairness
+
+- **`ShareLocal` 1 means "torrents I am connected to THIS peer for"**, keyed by the
+  live connections at the peer's `ip:port`. The spec allows a wider reading (any
+  torrent we are active in), but both UIs promise "in common", so the narrower one is
+  used. Peer IDs are not used to join connections: they are not authenticated.
+- **The restriction runs inside the index query**, not on the results, so the limit
+  and the total are right. "Restricted to nothing" is a separate flag from
+  "unrestricted".
+- **Sync slots: fair eviction, not a lower per-host cap.** A fixed cap would only
+  change how many hosts are needed. A newcomer takes the oldest slot of the host
+  holding the most, only if that host holds at least two more. Sessions we opened
+  count toward the 16 but are never evicted. Users behind one NAT count as one host.
+  Sixteen distinct hosts can still fill the slots, about 10 minutes per session.
+
+## 2026-12-23 Announced publishers feed the Layer-D lookup
+
+- **The rebuild had lost this wiring**: nothing called `SetIndexerSink` (nor
+  `StartSync`), so a DHT search only asked the node's own key. The legacy client had it
+  and docs/05 §8.4 describes it.
+- **No authentication is needed for the lookup.** A peer can announce any key, but
+  what we fetch is signed by that key. The abuse left is filling the set: capped at 128
+  announced keys, 8 per host (IPv6 /64), oldest first; keys added by the operator are exempt.
+- **Not persisted**: the set is rebuilt from the peers met in each session.

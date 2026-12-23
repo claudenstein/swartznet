@@ -18,16 +18,33 @@ type LocalHit struct {
 	Score     float64
 }
 
+// LocalQuery is one inbound query as handed to the LocalSearcher.
+type LocalQuery struct {
+	Q     string
+	Limit int
+	// Restrict limits the answer to InfoHashes (40-char lowercase hex). It is a
+	// separate flag so that "restricted to nothing" can never be mistaken for
+	// "unrestricted": Restrict with an empty list must answer nothing.
+	Restrict   bool
+	InfoHashes []string
+}
+
 // LocalSearcher answers inbound sn_search queries against the local index. A
 // nil searcher makes every inbound query reject with RejectShuttingDown.
 type LocalSearcher interface {
-	SearchLocal(query string, limit int) (total int, hits []LocalHit, err error)
+	SearchLocal(q LocalQuery) (total int, hits []LocalHit, err error)
 }
 
+// SwarmMembership reports the infohashes (40-char lowercase hex) of the
+// torrents we currently share a live connection for with the peer at addr. It
+// backs ShareLocal level 1 ("only torrents in common").
+type SwarmMembership func(addr string) []string
+
 // IndexerSink receives a publisher pubkey gossiped in a peer_announce, for the
-// Layer-D indexer set. Wired as a no-op stub in Slice 7 (dhtindex is later).
+// Layer-D indexer set. origin identifies the announcing host (IPv4, or IPv6 /64)
+// so the sink can bound one host's share.
 type IndexerSink interface {
-	NoteGossipIndexer(pubkey [32]byte, label string)
+	NoteGossipIndexer(pubkey [32]byte, origin string)
 }
 
 // EndorsementSink receives an endorsement (endorser vouches for candidate) from

@@ -9,6 +9,18 @@ format follows [Keep a Changelog][kac]; the project follows
 
 ## Unreleased
 
+### Added
+
+- Sharing level "Only torrents in common" (`share_local` 1) now works: a peer is answered only about torrents it is connected to us for. Before, every query was refused. Private torrents stay withheld.
+
+### Fixed — follow-up to the full review (2026-12-23)
+
+- **DHT search finds other people's torrents again.** The publisher key a peer announces is now added to the DHT lookup (at most 128 keys, 8 per host). Before, a node only ever asked its own key.
+- Security: a few hosts can no longer hold all 16 sync slots. At the cap, a newcomer takes the oldest slot of the greediest host; sessions opened by peers are also limited to about 10 minutes in total, and per-host limits count an IPv6 /64 as one host.
+- Search: a fault of the local index is reported as a server error (500) instead of "bad query" (400).
+- Testbed: node APIs are published on 127.0.0.1 only. Docker bypasses the host firewall, so they were reachable from the LAN during a run.
+- Testbed: works again. Its nodes exited at once because `--regtest` needs `SWARTZNET_UNSAFE=1`. The driver now reports a container that exited immediately instead of waiting two minutes, and tears the stack down when interrupted.
+
 ### Fixed — full review with adversarial verification (2026-12-23)
 
 - Layer D: refresh now re-announces every keyword (oldest first) so entries no longer lapse past the 2h BEP-44 TTL on large manifests.

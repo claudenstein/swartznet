@@ -70,6 +70,7 @@ type SyncSession struct {
 	doneReceived   bool
 	convergeFired  bool
 
+	startedAt    time.Time // immutable; bounds the total session age
 	lastActivity time.Time
 	stopPumpCh   chan struct{}
 	stopOnce     sync.Once
@@ -88,8 +89,13 @@ const maxPendingSymbolBatches = 32
 // touch updates the last-activity time (for lazy reaping). Caller holds mu.
 func (s *SyncSession) touch() { s.lastActivity = time.Now() }
 
-// stale reports whether the session has been idle longer than d.
+// stale reports whether the session has been idle longer than d, or is a
+// peer-opened one past SyncSessionMaxAge (a peer must not hold a slot forever by
+// keeping it busy; our own long syncs are not cut).
 func (s *SyncSession) stale(now time.Time, d time.Duration) bool {
+	if s.role == RoleResponder && now.Sub(s.startedAt) > SyncSessionMaxAge {
+		return true
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return now.Sub(s.lastActivity) > d
@@ -104,6 +110,7 @@ func (s *SyncSession) pumpDone() <-chan struct{} { return s.stopPumpCh }
 
 // NewSyncSession snapshots records into an indexed map + seeded encoder/decoder.
 func NewSyncSession(txid uint32, role syncRole, records []LocalRecord) *SyncSession {
+	now := time.Now()
 	s := &SyncSession{
 		txid:         txid,
 		role:         role,
@@ -112,7 +119,8 @@ func NewSyncSession(txid uint32, role syncRole, records []LocalRecord) *SyncSess
 		dec:          riblt.NewDecoder(),
 		maxSymbols:   ltepwire.DefaultSyncMaxSymbols,
 		maxBytes:     ltepwire.DefaultSyncMaxBytes,
-		lastActivity: time.Now(),
+		startedAt:    now,
+		lastActivity: now,
 		stopPumpCh:   make(chan struct{}),
 	}
 	for _, r := range records {

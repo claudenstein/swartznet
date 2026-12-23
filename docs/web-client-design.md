@@ -175,7 +175,7 @@ handle their 503 as a disabled section, not a page error.
 | About | reuse `GET /healthz` + `GET /status` | — | version + `publisher.pubkey`; static license line `Apache-2.0 (SwartzNet) · engine anacrolix/torrent: MPL-2.0`. |
 
 Sharing maps to GUI `settings.go`: the GUI's "Answer local-index queries" checkbox ⇔
-`share_local` 0↔2; expose the full tri-state (0 off / 1 in-swarm / 2 full) since the API
+`share_local` 0↔2; expose the full tri-state (0 off / 1 torrents in common / 2 full) since the API
 supports it. Use `PATCH` (not POST) as the primary verb per the contract; POST is only an
 alias.
 

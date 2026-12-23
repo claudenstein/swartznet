@@ -61,14 +61,16 @@ type announceReq struct {
 type Protocol struct {
 	log *slog.Logger
 
-	mu        sync.Mutex
-	peers     map[string]*PeerState
-	searcher  LocalSearcher
-	transport Transport
-	capsFn    func() Capabilities
-	pubkey    [32]byte
-	hasPub    bool
-	epoch     uint64 // bumped per (addr) mint so a stale token cannot resolve
+	mu       sync.Mutex
+	peers    map[string]*PeerState
+	searcher LocalSearcher
+	// membership backs ShareLocal level 1; nil makes that level reject.
+	membership SwarmMembership
+	transport  Transport
+	capsFn     func() Capabilities
+	pubkey     [32]byte
+	hasPub     bool
+	epoch      uint64 // bumped per (addr) mint so a stale token cannot resolve
 
 	idxSink  IndexerSink
 	endSink  EndorsementSink
@@ -140,6 +142,14 @@ func (p *Protocol) SetSearcher(s LocalSearcher) {
 	p.mu.Unlock()
 }
 
+// SetSwarmMembership installs the source of "which torrents do we share with
+// this peer", needed to answer at ShareLocal level 1.
+func (p *Protocol) SetSwarmMembership(fn SwarmMembership) {
+	p.mu.Lock()
+	p.membership = fn
+	p.mu.Unlock()
+}
+
 // SetTransport installs the engine sender used for outbound frames.
 func (p *Protocol) SetTransport(t Transport) {
 	p.mu.Lock()
@@ -163,8 +173,9 @@ func (p *Protocol) SetPublisherPubkey(pk [32]byte, has bool) {
 	p.mu.Unlock()
 }
 
-// SetIndexerSink / SetEndorsementSink install the gossip sinks (no-op stubs in
-// Slice 7).
+// SetIndexerSink / SetEndorsementSink install the gossip sinks. The engine wires
+// the first to the Layer-D lookup; the second stays unwired until endorsers are
+// authenticated (see DECISIONS).
 func (p *Protocol) SetIndexerSink(s IndexerSink)         { p.mu.Lock(); p.idxSink = s; p.mu.Unlock() }
 func (p *Protocol) SetEndorsementSink(s EndorsementSink) { p.mu.Lock(); p.endSink = s; p.mu.Unlock() }
 

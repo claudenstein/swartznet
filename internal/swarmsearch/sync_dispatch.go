@@ -2,6 +2,7 @@ package swarmsearch
 
 import (
 	"net"
+	"net/netip"
 	"time"
 
 	"github.com/swartznet/swartznet/contracts/ltepwire"
@@ -11,6 +12,7 @@ import (
 const (
 	MaxSyncSessionsPerPeer = 4
 	SyncSessionStaleAfter  = 2 * time.Minute
+	SyncSessionMaxAge      = 10 * time.Minute
 	syncPumpPacing         = 2 * time.Millisecond
 )
 
@@ -87,8 +89,10 @@ const (
 // registerSyncSessionIfUnderCap atomically checks the per-peer and global
 // session caps and registers, so concurrent sync_begin frames cannot both pass
 // a separate check and blow a cap (TOCTOU). A re-begin on the same txid
-// replaces (not counted).
-func (p *Protocol) registerSyncSessionIfUnderCap(addr string, s *SyncSession, cap int) regResult {
+// replaces (not counted). At the global cap the slots are shared fairly between
+// hosts: a session of the most greedy host may be evicted (see evictableLocked),
+// and is returned for the caller to abort outside the lock.
+func (p *Protocol) registerSyncSessionIfUnderCap(addr string, s *SyncSession, cap int) (regResult, *evictedSync) {
 	p.syncMu.Lock()
 	defer p.syncMu.Unlock()
 	m := p.syncSessions[addr]
@@ -103,17 +107,28 @@ func (p *Protocol) registerSyncSessionIfUnderCap(addr string, s *SyncSession, ca
 		}
 	}
 	if n >= cap {
-		return regPeerCap
+		return regPeerCap, nil
 	}
+	var evicted *evictedSync
 	total := 0
 	for _, mm := range p.syncSessions {
 		total += len(mm)
 	}
 	if _, replacing := m[s.txid]; !replacing && total >= maxSyncSessionsGlobal {
-		if len(m) == 0 {
-			delete(p.syncSessions, addr)
+		evicted = p.evictableLocked(netGroup(addr))
+		if evicted == nil {
+			if len(m) == 0 {
+				delete(p.syncSessions, addr)
+			}
+			return regGlobalCap, nil
 		}
-		return regGlobalCap
+		// The victim is never one of addr's own sessions (its group holds at
+		// least two more than ours), so m stays registered.
+		vm := p.syncSessions[evicted.addr]
+		delete(vm, evicted.sess.txid)
+		if len(vm) == 0 {
+			delete(p.syncSessions, evicted.addr)
+		}
 	}
 	// A re-begin on the same txid replaces the incumbent — but STOP its pump
 	// first. Without this, the old session's runSyncPump goroutine is orphaned
@@ -124,7 +139,58 @@ func (p *Protocol) registerSyncSessionIfUnderCap(addr string, s *SyncSession, ca
 		incumbent.StopPump()
 	}
 	m[s.txid] = s
-	return regOK
+	return regOK, evicted
+}
+
+// evictedSync is a session pushed out to make room for a less greedy host.
+type evictedSync struct {
+	addr string
+	sess *SyncSession
+}
+
+// evictableLocked picks the session to give up so a new one from `group` fits
+// under the global cap, or nil when the slots are already shared fairly. Without
+// it a handful of hosts could hold every slot. Only sessions peers opened
+// (responder role) are candidates, never our own; the victim is the oldest
+// session of the host holding the most, and only if that host would still hold
+// at least as many as the newcomer. Caller holds syncMu.
+func (p *Protocol) evictableLocked(group string) *evictedSync {
+	held := make(map[string]int)
+	oldest := make(map[string]*evictedSync)
+	for addr, m := range p.syncSessions {
+		g := netGroup(addr)
+		for _, s := range m {
+			if s.role != RoleResponder {
+				continue
+			}
+			held[g]++
+			if o := oldest[g]; o == nil || s.startedAt.Before(o.sess.startedAt) {
+				oldest[g] = &evictedSync{addr, s}
+			}
+		}
+	}
+	top := ""
+	for g, n := range held {
+		if n > held[top] || (n == held[top] && top != "" && oldest[g].sess.startedAt.Before(oldest[top].sess.startedAt)) {
+			top = g
+		}
+	}
+	if held[top] < held[group]+2 {
+		return nil
+	}
+	return oldest[top]
+}
+
+// canAdmitSync is the cheap pre-check run before the O(records) snapshot; the
+// atomic decision is registerSyncSessionIfUnderCap's.
+func (p *Protocol) canAdmitSync(addr string) bool {
+	p.syncMu.Lock()
+	defer p.syncMu.Unlock()
+	total := 0
+	for _, m := range p.syncSessions {
+		total += len(m)
+	}
+	return total < maxSyncSessionsGlobal || p.evictableLocked(netGroup(addr)) != nil
 }
 
 // syncSessionTotal counts live sessions across all peers.
@@ -149,12 +215,27 @@ func (p *Protocol) sendSyncAborted(peerAddr string, txid uint32) {
 	}
 }
 
-// hostOf strips the port from an "ip:port" peer address.
-func hostOf(addr string) string {
+// netGroup is the key per-host limits use: the IPv4 address, or the /64 for
+// IPv6 (one subscriber usually controls a whole /64, so keying by full address
+// would hand it 2^64 allowances). An unparsable address is its own group.
+func netGroup(addr string) string {
+	host := addr
 	if h, _, err := net.SplitHostPort(addr); err == nil {
-		return h
+		host = h
 	}
-	return addr
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return host
+	}
+	ip = ip.Unmap().WithZone("")
+	if ip.Is4() {
+		return ip.String()
+	}
+	pfx, err := ip.Prefix(64)
+	if err != nil {
+		return host
+	}
+	return pfx.String()
 }
 
 // reapStaleSyncSessions lazily aborts sessions idle longer than
@@ -267,7 +348,7 @@ func (p *Protocol) onSyncBegin(peerAddr string, payload []byte) {
 	// reconciliation work.
 	// The per-IP bucket stops one host from multiplying its allowance across
 	// connections (each has its own ip:port key in p.limiter).
-	if !p.limiter.Allow(peerAddr) || !p.beginLimiter.Allow(hostOf(peerAddr)) {
+	if !p.limiter.Allow(peerAddr) || !p.beginLimiter.Allow(netGroup(peerAddr)) {
 		p.ban.Add(peerAddr, ScoreRateLimited)
 		p.sendSyncAborted(peerAddr, m.TxID)
 		return
@@ -275,7 +356,7 @@ func (p *Protocol) onSyncBegin(peerAddr string, payload []byte) {
 	// Global cap on live sessions, checked BEFORE the (O(records)) snapshot: the
 	// per-peer cap alone lets many peers each hold sessions that burn CPU. Not
 	// charged: it is our capacity, not the peer's fault.
-	if p.syncSessionTotal() >= maxSyncSessionsGlobal {
+	if !p.canAdmitSync(peerAddr) {
 		p.sendSyncAborted(peerAddr, m.TxID)
 		return
 	}
@@ -294,7 +375,12 @@ func (p *Protocol) onSyncBegin(peerAddr string, payload []byte) {
 		return
 	}
 	// Atomically enforce the per-peer session cap (TOCTOU-safe).
-	switch p.registerSyncSessionIfUnderCap(peerAddr, sess, MaxSyncSessionsPerPeer) {
+	res, evicted := p.registerSyncSessionIfUnderCap(peerAddr, sess, MaxSyncSessionsPerPeer)
+	if evicted != nil {
+		evicted.sess.StopPump()
+		p.sendSyncAborted(evicted.addr, evicted.sess.txid)
+	}
+	switch res {
 	case regPeerCap:
 		p.sendSyncAborted(peerAddr, m.TxID)
 		p.ban.Add(peerAddr, ScoreUnexpectedMessage)

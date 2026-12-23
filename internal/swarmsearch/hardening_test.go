@@ -328,11 +328,11 @@ func TestGlobalSyncSessionCap(t *testing.T) {
 	defer p.Close()
 	for i := 0; i < maxSyncSessionsGlobal; i++ {
 		addr := "10.0.0." + strconv.Itoa(i) + ":1"
-		if r := p.registerSyncSessionIfUnderCap(addr, NewSyncSession(1, RoleResponder, nil), MaxSyncSessionsPerPeer); r != regOK {
+		if r, _ := p.registerSyncSessionIfUnderCap(addr, NewSyncSession(1, RoleResponder, nil), MaxSyncSessionsPerPeer); r != regOK {
 			t.Fatalf("session %d refused: %v", i, r)
 		}
 	}
-	if r := p.registerSyncSessionIfUnderCap("11.0.0.1:1", NewSyncSession(1, RoleResponder, nil), MaxSyncSessionsPerPeer); r != regGlobalCap {
+	if r, _ := p.registerSyncSessionIfUnderCap("11.0.0.1:1", NewSyncSession(1, RoleResponder, nil), MaxSyncSessionsPerPeer); r != regGlobalCap {
 		t.Fatalf("over the global cap got %v, want regGlobalCap", r)
 	}
 	if n := p.syncSessionTotal(); n != maxSyncSessionsGlobal {

@@ -76,6 +76,23 @@ func (t *peerTracker) get(addr string) *torrent.PeerConn {
 	return list[len(list)-1]
 }
 
+// infoHashes lists the torrents addr is currently connected to us for: one per
+// live tracked connection. Private torrents' conns are never tracked.
+func (t *peerTracker) infoHashes(addr string) []string {
+	// Copy first: the calls below reach into anacrolix, whose callbacks take
+	// t.mu while holding the client lock.
+	t.mu.RLock()
+	conns := append([]*torrent.PeerConn(nil), t.conns[addr]...)
+	t.mu.RUnlock()
+	out := make([]string, 0, len(conns))
+	for _, pc := range conns {
+		if tt := pc.Torrent(); tt != nil && !connPrivate(pc) {
+			out = append(out, tt.InfoHash().HexString())
+		}
+	}
+	return out
+}
+
 // connPrivate reports whether pc belongs to a BEP-27 private torrent. False
 // while the torrent's metadata is still unknown (a magnet add); the handle's
 // autoIndex re-checks once it arrives and purges those conns (purgePrivateConns).
@@ -148,8 +165,13 @@ type indexerSearcher struct {
 	isPrivate func(infoHash string) bool // live-handle check; may be nil
 }
 
-func (s *indexerSearcher) SearchLocal(query string, limit int) (int, []swarmsearch.LocalHit, error) {
-	resp, err := s.idx.Search(indexer.SearchRequest{Query: query, Limit: limit})
+func (s *indexerSearcher) SearchLocal(q swarmsearch.LocalQuery) (int, []swarmsearch.LocalHit, error) {
+	req := indexer.SearchRequest{Query: q.Q, Limit: q.Limit}
+	if q.Restrict {
+		// Non-nil even when empty: the index then answers nothing.
+		req.InfoHashes = append([]string{}, q.InfoHashes...)
+	}
+	resp, err := s.idx.Search(req)
 	if err != nil {
 		return 0, nil, err
 	}

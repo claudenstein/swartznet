@@ -52,8 +52,11 @@ func (e *Engine) setupLayerDLookup() {
 	e.dhtLookup = lk
 	e.dhtMu.Unlock()
 
-	// Gossiped publisher pubkeys (peer_announce records) enter the lookup set.
+	// Publisher pubkeys learned from peers enter the lookup set: announced by a
+	// connected peer (peer_announce), or seen in a sync record. Without this a
+	// DHT search only ever asks this node's own key.
 	if e.swarm != nil {
+		e.swarm.SetIndexerSink(lk)
 		e.swarm.SetPublisherObserver(lk)
 	}
 }

@@ -5,6 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anacrolix/torrent"
+
+	"github.com/swartznet/swartznet/contracts/ltepwire"
 	"github.com/swartznet/swartznet/internal/indexer"
 	"github.com/swartznet/swartznet/internal/swarmsearch"
 )
@@ -115,11 +118,21 @@ func TestPrivateTorrentStaysLocal(t *testing.T) {
 
 	// Not answered over sn_search.
 	s := &indexerSearcher{idx: idx, isPrivate: e.isPrivateInfoHash}
-	if _, hits, err := s.SearchLocal("privatealpha", 10); err != nil || len(hits) != 0 {
+	if _, hits, err := s.SearchLocal(swarmsearch.LocalQuery{Q: "privatealpha", Limit: 10}); err != nil || len(hits) != 0 {
 		t.Fatalf("sn_search answered a private torrent: %v %+v", err, hits)
 	}
-	if _, hits, err := s.SearchLocal("publicbeta", 10); err != nil || len(hits) == 0 {
+	if _, hits, err := s.SearchLocal(swarmsearch.LocalQuery{Q: "publicbeta", Limit: 10}); err != nil || len(hits) == 0 {
 		t.Fatalf("control: public torrent not answered: %v %+v", err, hits)
+	}
+	// Restricted to nothing answers nothing; restricted to the private torrent
+	// still withholds it.
+	for _, only := range [][]string{nil, {hp.InfoHashHex()}} {
+		for _, q := range []string{"publicbeta", "privatealpha"} {
+			_, hits, err := s.SearchLocal(swarmsearch.LocalQuery{Q: q, Limit: 10, Restrict: true, InfoHashes: only})
+			if err != nil || len(hits) != 0 {
+				t.Fatalf("restricted to %v, %q answered: %v %+v", only, q, err, hits)
+			}
+		}
 	}
 	var _ swarmsearch.LocalSearcher = s
 }
@@ -143,7 +156,7 @@ func TestLiveHandleGatesSnSearchEvenWithoutFlag(t *testing.T) {
 		t.Fatal("live handle not reported private")
 	}
 	s := &indexerSearcher{idx: idx, isPrivate: e.isPrivateInfoHash}
-	if _, hits, _ := s.SearchLocal("legacydoc", 10); len(hits) != 0 {
+	if _, hits, _ := s.SearchLocal(swarmsearch.LocalQuery{Q: "legacydoc", Limit: 10}); len(hits) != 0 {
 		t.Fatalf("served a private torrent: %+v", hits)
 	}
 }
@@ -201,8 +214,10 @@ func TestPrivateSwarmIsNotAdvertisedOrGossiped(t *testing.T) {
 			if _, err := seed.AddTrustedPeerEngine(ih, leech); err != nil {
 				t.Fatal(err)
 			}
+			var pcs []*torrent.PeerConn // kept: the conn may close again later
 			eventually(t, 30*time.Second, "connected with metadata", func() bool {
-				return h.T.Info() != nil && len(h.T.PeerConns()) > 0
+				pcs = h.T.PeerConns()
+				return h.T.Info() != nil && len(pcs) > 0
 			})
 			// Let the metadata-triggered purge (autoIndex) run before judging.
 			eventually(t, 15*time.Second, "autoIndex ran", func() bool {
@@ -212,10 +227,17 @@ func TestPrivateSwarmIsNotAdvertisedOrGossiped(t *testing.T) {
 				if n := trackedConns(leech) + trackedConns(seed); n != 0 {
 					t.Fatalf("private swarm conns tracked for sn_search: %d", n)
 				}
+				// Even a private conn that did get tracked is not "in common".
+				tr := newPeerTracker()
+				tr.add("x", pcs[0])
+				if got := tr.infoHashes("x"); len(got) != 0 {
+					t.Fatalf("private torrent offered as in common: %v", got)
+				}
 			} else {
 				eventually(t, 15*time.Second, "public conns tracked", func() bool {
 					return trackedConns(leech) > 0
 				})
+				assertInCommonAnswered(t, leech, h)
 			}
 		})
 	}
@@ -230,4 +252,31 @@ func isIndexed(e *Engine, h *Handle) bool {
 	}
 	r, err := idx.Search(indexer.SearchRequest{Query: "infohash:" + h.InfoHashHex()})
 	return err == nil && r != nil && r.Total > 0
+}
+
+// assertInCommonAnswered pins the engine wiring of ShareLocal level 1 (the
+// wire-level scenario that also covers it does not run in CI's main job): a
+// connected peer gets a result frame, not the "searcher_disabled" reject.
+func assertInCommonAnswered(t *testing.T, e *Engine, h *Handle) {
+	t.Helper()
+	var addr string
+	eventually(t, 15*time.Second, "a tracked conn listed as in common", func() bool {
+		e.swarmPeers.mu.RLock()
+		for a := range e.swarmPeers.conns {
+			addr = a
+		}
+		e.swarmPeers.mu.RUnlock()
+		got := e.swarmPeers.infoHashes(addr)
+		return len(got) > 0 && got[0] == h.InfoHashHex()
+	})
+	e.SetSharing(ltepwire.Sharing{ShareLocal: 1, FileHits: true, ContentHits: true})
+	q, err := ltepwire.EncodeQuery(ltepwire.Query{TxID: 1, Q: "anything"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mt := -1
+	e.SwarmSearch().HandleMessage(addr, q, func(b []byte) error { mt, _ = ltepwire.PeekMsgType(b); return nil })
+	if mt != ltepwire.MsgTypeResult {
+		t.Fatalf("level 1 replied with msg_type %d, want a result", mt)
+	}
 }

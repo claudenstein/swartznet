@@ -62,7 +62,7 @@ func newSettingsTab(d *daemon.Daemon) *settingsTab {
 	// and preserves the exact value.
 	shareOptions := []string{
 		"Nothing",
-		"Only torrents in common (not answered yet)", // swarmsearch fails closed on 1
+		"Only torrents in common",
 		"Everything in my index",
 	}
 	shareLocal := widget.NewSelect(shareOptions, nil)

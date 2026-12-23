@@ -19,10 +19,11 @@ type fakeSearcher struct {
 	hits      []LocalHit
 	err       error
 	lastLimit int
+	last      LocalQuery
 }
 
-func (f *fakeSearcher) SearchLocal(_ string, limit int) (int, []LocalHit, error) {
-	f.lastLimit = limit
+func (f *fakeSearcher) SearchLocal(q LocalQuery) (int, []LocalHit, error) {
+	f.lastLimit, f.last = q.Limit, q
 	return f.total, f.hits, f.err
 }
 
@@ -148,7 +149,7 @@ func TestScopeCBeforeF(t *testing.T) {
 	}
 }
 
-// TestShareLocalOneFailsClosed: ShareLocal==1 rejects (no swarm-membership filter).
+// TestShareLocalOneFailsClosed: ShareLocal==1 rejects when no membership source is installed.
 func TestShareLocalOneFailsClosed(t *testing.T) {
 	p := New(testLog())
 	defer p.Close()
