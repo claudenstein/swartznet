@@ -27,7 +27,12 @@ type tickPutter struct {
 
 func (p *tickPutter) PutInfohashPointer(_ context.Context, _ []byte, _ [20]byte) error {
 	p.n++ // only touched from the single publisher goroutine
-	p.puts <- struct{}{}
+	// Non-blocking: a full buffer must never wedge the publisher goroutine
+	// (and so Stop) when the test has already read what it needs.
+	select {
+	case p.puts <- struct{}{}:
+	default:
+	}
 	if p.n <= p.failFirst {
 		return errors.New("put failed")
 	}
@@ -124,7 +129,10 @@ func TestPublisherStopWithoutStart(t *testing.T) {
 type countGetter struct{ calls chan struct{} }
 
 func (g *countGetter) GetInfohashPointer(_ context.Context, _ [32]byte, _ []byte) ([20]byte, error) {
-	g.calls <- struct{}{}
+	select { // non-blocking, same reason as tickPutter
+	case g.calls <- struct{}{}:
+	default:
+	}
 	return [20]byte{}, errors.New("no pointer")
 }
 
