@@ -22,6 +22,7 @@ import (
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/metainfo"
 	pp "github.com/anacrolix/torrent/peer_protocol"
+	"github.com/anacrolix/torrent/storage"
 	"golang.org/x/time/rate"
 
 	"github.com/swartznet/swartznet/contracts/ltepwire"
@@ -41,9 +42,11 @@ const unlimitedBurst = math.MaxInt32
 // Engine is the BitTorrent engine: one anacrolix client, its DHT server,
 // the download queue, session persistence, and per-torrent bookkeeping.
 type Engine struct {
-	cfg    config.Config
-	log    *slog.Logger
-	client *torrent.Client
+	cfg config.Config
+	log *slog.Logger
+	// storage holds the files under DataDir; closed after the client.
+	storage storage.ClientImplCloser
+	client  *torrent.Client
 
 	ulLimiter *rate.Limiter
 	dlLimiter *rate.Limiter
@@ -309,8 +312,11 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*Engine, err
 		}
 	}
 
+	files := defaultStorage(cfg.DataDir, log)
+	tc.DefaultStorage = files
 	cl, err := newClient(tc, torrent.NewClient)
 	if err != nil {
+		_ = files.Close()
 		swarm.Close()
 		return nil, fmt.Errorf("engine: new client: %w", err)
 	}
@@ -320,6 +326,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*Engine, err
 		cfg:                cfg,
 		log:                log,
 		client:             cl,
+		storage:            files,
 		ulLimiter:          ul,
 		dlLimiter:          dl,
 		bgCtx:              bgCtx,
@@ -389,6 +396,7 @@ func New(ctx context.Context, cfg config.Config, log *slog.Logger) (*Engine, err
 		bgCancel()
 		swarm.Close()
 		_ = cl.Close()
+		_ = files.Close()
 		return nil, err
 	}
 	if err != nil {
@@ -474,6 +482,9 @@ func (e *Engine) Close() error {
 	var closeErr error
 	if errs := e.client.Close(); len(errs) > 0 {
 		closeErr = errors.Join(errs...)
+	}
+	if err := e.storage.Close(); err != nil {
+		closeErr = errors.Join(closeErr, fmt.Errorf("engine: close storage: %w", err))
 	}
 	e.mu.Lock()
 	e.closeErr = closeErr

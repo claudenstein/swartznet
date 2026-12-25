@@ -22,7 +22,7 @@ var (
 	// Version and BuildDate are the SINGLE build-stamped source of truth,
 	// overridden via -ldflags by build-gui.sh / build-release.sh. The GUI's
 	// About dialog and window title read only these.
-	Version   = "v0.11.0-dev"
+	Version   = "v0.10.1-dev"
 	BuildDate = ""
 )
 

@@ -78,7 +78,7 @@ func (e *Engine) SeedMetaInfo(mi *metainfo.MetaInfo, contentPath string) error {
 		return fmt.Errorf("engine: companion seed spec: %w", err)
 	}
 	base, name := splitSeedRoot(contentPath)
-	spec.Storage = seedStorage(base, name)
+	spec.Storage = e.seedStorage(base, name)
 	t, _, err := e.client.AddTorrentSpec(spec)
 	if err != nil {
 		e.mu.Unlock()
@@ -152,6 +152,7 @@ func (e *Engine) addCompanionInfoHash(ih metainfo.Hash) (*Handle, error) {
 	spec.Storage = storage.NewFileOpts(storage.NewFileClientOpts{
 		ClientBaseDir:   e.companionFetchDir(ih),
 		PieceCompletion: storage.NewMapPieceCompletion(),
+		Logger:          storageLogger(e.log),
 	})
 	t, _, err := e.client.AddTorrentSpec(spec)
 	if err != nil {
