@@ -10,6 +10,16 @@ on:
   push:
     tags:
       - 'v*'
+  # Publish an existing tag again, when a run failed for reasons outside the code.
+  # The build steps come from main, the source from the tag.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to publish, e.g. v0.10.0
+        required: true
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 permissions:
   contents: write  # needed to create the GitHub Release + upload assets
@@ -19,6 +29,8 @@ jobs:
   test:
     name: Tests must pass first
     uses: ./.github/workflows/test.yml
+    with:
+      ref: ${{ inputs.tag || github.ref_name }}
 
   build-cli:
     name: CLI binaries (5 platforms, pure Go)
@@ -26,6 +38,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
 
       - uses: actions/setup-go@v5
         with:
@@ -33,13 +47,13 @@ jobs:
           cache: true
 
       - name: Build release binaries
-        run: ./scripts/build-release.sh ${{ github.ref_name }}
+        run: ./scripts/build-release.sh ${{ env.TAG }}
 
       - uses: actions/upload-artifact@v4
         with:
           name: cli-binaries
           path: |
-            dist/swartznet-${{ github.ref_name }}-*
+            dist/swartznet-${{ env.TAG }}-*
             dist/SHA256SUMS
           retention-days: 7
 
@@ -49,6 +63,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
 
       - uses: actions/setup-go@v5
         with:
@@ -64,57 +80,59 @@ jobs:
       - name: Build GUI
         run: |
           CGO_ENABLED=1 go build -trimpath \
-            -ldflags "-s -w -X main.Version=${{ github.ref_name }}" \
-            -o dist/swartznet-gui-${{ github.ref_name }}-linux-amd64 \
+            -ldflags "-s -w -X main.Version=${{ env.TAG }}" \
+            -o dist/swartznet-gui-${{ env.TAG }}-linux-amd64 \
             ./cmd/swartznet-gui
 
       - uses: actions/upload-artifact@v4
         with:
           name: gui-linux-amd64
-          path: dist/swartznet-gui-${{ github.ref_name }}-linux-amd64
+          path: dist/swartznet-gui-${{ env.TAG }}-linux-amd64
           retention-days: 7
 
   build-gui-darwin:
-    # Build both darwin-arm64 and darwin-amd64 on the arm64
-    # runner. GitHub retired the macos-13 Intel runner in
-    # April 2026, so we cross-compile amd64 using Apple's
-    # clang — which on arm64 Macs ships with full x86_64
-    # cross-support out of the box.
+    # Both on the Intel runner: jobs for the arm64 pool (macos-latest) were
+    # cancelled without ever getting a machine. Apple's clang builds for either.
     name: GUI (darwin amd64 + arm64)
     needs: test
-    runs-on: macos-latest   # arm64 since 2024
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
 
       - uses: actions/setup-go@v5
         with:
           go-version: '1.24'
           cache: true
 
-      - name: Build GUI (darwin-arm64, native)
+      - name: Build GUI (darwin-amd64, native)
         run: |
           CGO_ENABLED=1 go build -trimpath \
-            -ldflags "-s -w -X main.Version=${{ github.ref_name }}" \
-            -o dist/swartznet-gui-${{ github.ref_name }}-darwin-arm64 \
+            -ldflags "-s -w -X main.Version=${{ env.TAG }}" \
+            -o dist/swartznet-gui-${{ env.TAG }}-darwin-amd64 \
             ./cmd/swartznet-gui
 
-      - name: Build GUI (darwin-amd64, cross via clang -arch)
+      - name: Build GUI (darwin-arm64, cross via clang -arch)
         run: |
+          out=dist/swartznet-gui-${{ env.TAG }}-darwin-arm64
           CGO_ENABLED=1 \
-            CC="clang -arch x86_64" \
-            CXX="clang++ -arch x86_64" \
-            GOOS=darwin GOARCH=amd64 \
+            CC="clang -arch arm64" \
+            CXX="clang++ -arch arm64" \
+            GOOS=darwin GOARCH=arm64 \
             go build -trimpath \
-            -ldflags "-s -w -X main.Version=${{ github.ref_name }}" \
-            -o dist/swartznet-gui-${{ github.ref_name }}-darwin-amd64 \
-            ./cmd/swartznet-gui
+            -ldflags "-s -w -X main.Version=${{ env.TAG }}" \
+            -o "$out" ./cmd/swartznet-gui
+          # Apple silicon refuses to start a program without a valid signature.
+          file "$out" | grep arm64
+          codesign --verify --verbose "$out"
 
       - uses: actions/upload-artifact@v4
         with:
           name: gui-darwin
           path: |
-            dist/swartznet-gui-${{ github.ref_name }}-darwin-arm64
-            dist/swartznet-gui-${{ github.ref_name }}-darwin-amd64
+            dist/swartznet-gui-${{ env.TAG }}-darwin-arm64
+            dist/swartznet-gui-${{ env.TAG }}-darwin-amd64
           retention-days: 7
 
   build-gui-windows:
@@ -123,6 +141,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
 
       - uses: actions/setup-go@v5
         with:
@@ -133,14 +153,14 @@ jobs:
         shell: bash
         run: |
           CGO_ENABLED=1 go build -trimpath \
-            -ldflags "-s -w -X main.Version=${{ github.ref_name }}" \
-            -o dist/swartznet-gui-${{ github.ref_name }}-windows-amd64.exe \
+            -ldflags "-s -w -X main.Version=${{ env.TAG }}" \
+            -o dist/swartznet-gui-${{ env.TAG }}-windows-amd64.exe \
             ./cmd/swartznet-gui
 
       - uses: actions/upload-artifact@v4
         with:
           name: gui-windows-amd64
-          path: dist/swartznet-gui-${{ github.ref_name }}-windows-amd64.exe
+          path: dist/swartznet-gui-${{ env.TAG }}-windows-amd64.exe
           retention-days: 7
 
   publish:
@@ -153,6 +173,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
 
       - uses: actions/download-artifact@v4
         with:
@@ -165,8 +187,8 @@ jobs:
           cd release
           # Overwrite the CLI-only SHA256SUMS from build-cli with a
           # full one covering CLI + every GUI binary.
-          sha256sum swartznet-${{ github.ref_name }}-* \
-                    swartznet-gui-${{ github.ref_name }}-* > SHA256SUMS
+          sha256sum swartznet-${{ env.TAG }}-* \
+                    swartznet-gui-${{ env.TAG }}-* > SHA256SUMS
           cat SHA256SUMS
           ls -lh
 
@@ -177,7 +199,7 @@ jobs:
           # `## ` heading. If nothing matches (e.g. a hotfix tag
           # without a CHANGELOG entry), fall back to a generic
           # "see CHANGELOG" message.
-          version="${{ github.ref_name }}"
+          version="${{ env.TAG }}"
           awk -v tag="## $version" '
             $0 ~ tag {found=1; next}
             found && /^## / {exit}
@@ -189,12 +211,12 @@ jobs:
 
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
-          name: ${{ github.ref_name }}
+          tag_name: ${{ env.TAG }}
+          name: ${{ env.TAG }}
           body_path: release-notes.md
           # Anything before v1.0.0 is marked prerelease.
-          prerelease: ${{ startsWith(github.ref_name, 'v0.') }}
+          prerelease: ${{ startsWith(env.TAG, 'v0.') }}
           files: |
-            release/swartznet-${{ github.ref_name }}-*
-            release/swartznet-gui-${{ github.ref_name }}-*
+            release/swartznet-${{ env.TAG }}-*
+            release/swartznet-gui-${{ env.TAG }}-*
             release/SHA256SUMS

@@ -7,6 +7,11 @@ on:
     branches: [main]
   # release.yml calls this workflow so a tag never publishes on untested code.
   workflow_call:
+    inputs:
+      ref:
+        description: What to test; empty means the commit that started the run
+        type: string
+        default: ''
   # Nightly: the timing-sensitive scenarios + the binary DoD scripts, which are
   # too slow/flaky for every push but must not rot unseen.
   schedule:
@@ -22,6 +27,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
 
       - uses: actions/setup-go@v5
         with:
@@ -83,6 +90,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
 
       - uses: actions/setup-go@v5
         with:
@@ -117,6 +126,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
 
       - uses: actions/setup-go@v5
         with:
