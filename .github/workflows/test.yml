@@ -140,4 +140,9 @@ jobs:
       # Last: it changes the runner's port settings while it runs.
       - name: Start on reserved ports (Windows)
         if: runner.os == 'Windows'
-        run: ./scripts/ci-reserved-ports.sh
+        env:
+          SWARTZNET_RESERVED_PORTS: "1"
+        run: |
+          go test -count=1 -v -run '^TestReservedPortBlock$' ./internal/engine | tee reserved.log
+          # A skipped or renamed test must not look like a pass.
+          grep -q -- '--- PASS: TestReservedPortBlock' reserved.log

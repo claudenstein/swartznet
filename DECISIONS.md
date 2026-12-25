@@ -484,5 +484,5 @@ Each maps a SPEC §7 question to the default the architecture adopts. Full conte
 - **The engine builds the default file storage itself**, with the same settings as the
   library, only to give it our logger: the library's own goes to the global one. The logger
   drops one false alarm, a flush of a `.part` whose final file is already in place.
-- **Reserved ports are tested for real in Windows CI** (`scripts/ci-reserved-ports.sh`). The
+- **Reserved ports are tested for real in Windows CI** (`TestReservedPortBlock`). The
   test first shows that the library alone fails there, so it cannot pass without the case.
