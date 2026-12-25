@@ -3,8 +3,8 @@
 # Windows CI only: check that the node starts when Windows hands out a TCP port
 # whose number is reserved for UDP. Hyper-V, WSL and Docker cause this on real PCs.
 #
-# It moves the system's automatic TCP range to 50000-50254, reserves those numbers
-# for UDP, runs TestReservedPortBlock, and restores both settings. It needs an
+# It moves the system's automatic TCP range to a free block of 255 ports, reserves
+# those numbers for UDP, runs TestReservedPortBlock, and restores both settings. It needs an
 # administrator shell and refuses to run outside GitHub Actions.
 #
 # Usage: scripts/ci-reserved-ports.sh
@@ -22,14 +22,23 @@ fi
 # Built first: the compiler and module downloads should not run on the odd range.
 go test -c -o reserved-ports.test.exe ./internal/engine
 
+block=""
 restore() {
-    netsh int ipv4 delete excludedportrange protocol=udp startport=50000 numberofports=255 || true
+    [[ -z "$block" ]] || netsh int ipv4 delete excludedportrange protocol=udp startport="$block" numberofports=255 || true
     netsh int ipv4 set dynamicport tcp start=49152 num=16384 || true
     rm -f reserved-ports.test.exe
 }
 trap restore EXIT
-netsh int ipv4 add excludedportrange protocol=udp startport=50000 numberofports=255
-netsh int ipv4 set dynamicport tcp start=50000 num=255
+# Windows refuses a block with a port in use or already reserved. Stay above 32767:
+# the node's own retries use the ports below.
+for start in 40000 41000 42000 43000 44000 45000; do
+    if netsh int ipv4 add excludedportrange protocol=udp startport="$start" numberofports=255; then
+        block=$start
+        break
+    fi
+done
+[[ -n "$block" ]] || { echo "$0: no free block of ports to reserve" >&2; exit 1; }
+netsh int ipv4 set dynamicport tcp start="$block" num=255
 netsh int ipv4 show excludedportrange protocol=udp
 
 SWARTZNET_RESERVED_PORTS=1 ./reserved-ports.test.exe -test.run '^TestReservedPortBlock$' -test.v | tee reserved-ports.log
