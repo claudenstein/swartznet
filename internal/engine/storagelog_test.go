@@ -68,10 +68,12 @@ func (l *lockedBuffer) String() string {
 // Seeding a file that is already in place must not warn about its ".part".
 func TestSeedingLogsNoFlushWarning(t *testing.T) {
 	var out lockedBuffer
-	cfg := config.Default()
-	cfg.DataDir = t.TempDir()
-	cfg.ListenHost, cfg.ListenPort = "127.0.0.1", 0
-	cfg.DisableDHT, cfg.DisablePortForwarding, cfg.DisableIPv6 = true, true, true
+	// Not config.Default(): its other paths are the user's own files.
+	cfg := config.Config{
+		DataDir:    t.TempDir(),
+		ListenHost: "127.0.0.1",
+		DisableDHT: true, DisablePortForwarding: true, DisableIPv6: true,
+	}
 	e, err := New(context.Background(), cfg, slog.New(slog.NewTextHandler(&out, nil)))
 	if err != nil {
 		t.Fatal(err)
