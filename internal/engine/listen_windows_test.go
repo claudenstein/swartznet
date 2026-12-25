@@ -43,10 +43,12 @@ func TestReservedPortBlock(t *testing.T) {
 	}
 	t.Logf("library alone: %v", err)
 
-	cfg := config.Default()
-	cfg.DataDir = t.TempDir()
-	cfg.ListenHost, cfg.ListenPort = "127.0.0.1", 0
-	cfg.DisableDHT, cfg.DisablePortForwarding, cfg.DisableIPv6 = true, true, true
+	// Not config.Default(): its other paths are the user's own files.
+	cfg := config.Config{
+		DataDir:    t.TempDir(),
+		ListenHost: "127.0.0.1",
+		DisableDHT: true, DisablePortForwarding: true, DisableIPv6: true,
+	}
 	e, err := New(context.Background(), cfg, slog.Default())
 	if err != nil {
 		t.Fatalf("engine did not start: %v", err)
