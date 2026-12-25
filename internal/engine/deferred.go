@@ -204,3 +204,34 @@ func connListed(t *torrent.Torrent, pc *torrent.PeerConn) bool {
 	}
 	return false
 }
+
+// hintWaits are the pauses before each new try at a magnet's own peers.
+var hintWaits = []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second}
+
+// retryHints dials the peers named in a magnet (x.pe) again while nobody has given
+// us the metadata. The library dials them once and forgets those that fail, such as
+// a node that is just starting; without DHT or trackers there is no one else.
+func (e *Engine) retryHints(h *Handle, uri string) {
+	m, err := metainfo.ParseMagnetUri(uri)
+	if err != nil || len(m.Params["x.pe"]) == 0 {
+		return
+	}
+	var peers []torrent.PeerInfo
+	for _, a := range m.Params["x.pe"] {
+		peers = append(peers, torrent.PeerInfo{Addr: torrent.StringAddr(a), Source: torrent.PeerSourceDirect, Trusted: true})
+	}
+	for _, wait := range hintWaits {
+		select {
+		case <-h.T.GotInfo():
+			return
+		case <-e.bgCtx.Done():
+			return
+		case <-h.removed:
+			return
+		case <-time.After(wait):
+		}
+		if len(h.T.PeerConns()) == 0 {
+			h.T.AddPeers(peers)
+		}
+	}
+}

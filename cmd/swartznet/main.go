@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // Exit codes are a documented contract so shell scripts can rely on them.
@@ -284,9 +285,14 @@ func newLogger(w io.Writer) *slog.Logger {
 	return log
 }
 
+// repeatedSignal is how long after the first signal another one still counts as the
+// same request. timeout(1) signals its child and then the whole process group, so one
+// Ctrl-C can arrive twice.
+const repeatedSignal = 500 * time.Millisecond
+
 // signalContext derives a context cancelled by the first SIGINT/SIGTERM.
-// After the first signal the default disposition is restored, so a second
-// Ctrl-C during a hung teardown kills the process immediately.
+// Shortly after it the default disposition is restored, so a second Ctrl-C
+// during a hung teardown kills the process immediately.
 func signalContext(parent context.Context) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(parent)
 	sigCh := make(chan os.Signal, 1)
@@ -296,6 +302,7 @@ func signalContext(parent context.Context) (context.Context, context.CancelFunc)
 		select {
 		case <-sigCh:
 			cancel()
+			time.Sleep(repeatedSignal)
 		case <-ctx.Done():
 		}
 	}()

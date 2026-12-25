@@ -7,6 +7,13 @@ format follows [Keep a Changelog][kac]; the project follows
 [kac]: https://keepachangelog.com/en/1.1.0/
 [semver]: https://semver.org/spec/v2.0.0.html
 
+## Unreleased
+
+### Fixed
+
+- A magnet that names its peer (`x.pe`) no longer stalls when that peer was not ready at the first try. It is dialed again for about a minute.
+- One Ctrl-C that arrives twice, as under `timeout`, no longer kills the node before it saves its state. A second Ctrl-C half a second later still forces the exit.
+
 ## v0.10.0 — 2026-12-25 (preview release)
 
 Pre-1.0 preview. In short:
