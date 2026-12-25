@@ -486,3 +486,6 @@ Each maps a SPEC §7 question to the default the architecture adopts. Full conte
   drops one false alarm, a flush of a `.part` whose final file is already in place.
 - **Reserved ports are tested for real in Windows CI** (`TestReservedPortBlock`). The
   test first shows that the library alone fails there, so it cannot pass without the case.
+- **Release GUI builds for macOS run on the Intel runner**, arm64 included: the arm64 pool
+  cancelled the v0.10.0 job twice without a machine. `release.yml` can also be started by hand
+  for an existing tag, so a failed publication needs no moved tag.
