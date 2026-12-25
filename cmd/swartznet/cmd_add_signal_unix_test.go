@@ -37,8 +37,12 @@ func TestCmdAddRealSignalPath(t *testing.T) {
 				}
 				time.Sleep(5 * time.Millisecond)
 			}
-			if err := syscall.Kill(os.Getpid(), tc.sig); err != nil {
-				t.Fatal(err)
+			// Twice, as timeout(1) does: the repeat must not kill the process.
+			for range 2 {
+				if err := syscall.Kill(os.Getpid(), tc.sig); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(20 * time.Millisecond)
 			}
 			select {
 			case code := <-codeCh:

@@ -138,19 +138,29 @@ func TestTwoMagnetsEndUpNegotiating(t *testing.T) {
 		eventually(t, 20*time.Second, "connected", func() bool { return len(hs[0].T.PeerConns()) > 0 && len(hs[1].T.PeerConns()) > 0 })
 		seed, _ := seedEngine(t, time.Hour)
 		addMeta(t, seed, mi)
-		if _, err := nodes[first].AddTrustedPeerEngine(ih, seed); err != nil {
-			t.Fatal(err)
-		}
-		eventually(t, 20*time.Second, "metadata from the third peer", func() bool { return hs[first].T.Info() != nil })
+		metadataFrom(t, nodes[first], hs[first], seed, "metadata from the third peer")
 		if first == 1 {
-			if _, err := nodes[0].AddTrustedPeerEngine(ih, seed); err != nil {
-				t.Fatal(err)
-			}
-			eventually(t, 20*time.Second, "metadata at the dialer", func() bool { return hs[0].T.Info() != nil })
+			metadataFrom(t, nodes[0], hs[0], seed, "metadata at the dialer")
 		}
 		_ = seed.Close() // from here on only the two of them can count as capable
 		eventually(t, 30*time.Second, "the two magnets to negotiate", func() bool {
 			return nodes[0].SwarmSearch().CapablePeerCount() > 0 && nodes[1].SwarmSearch().CapablePeerCount() > 0
 		})
 	}
+}
+
+// metadataFrom connects e to seed until h has its metadata. It dials again every
+// second: the library forgets a peer whose dial fails, which happens on a busy machine.
+func metadataFrom(t *testing.T, e *Engine, h *Handle, seed *Engine, what string) {
+	t.Helper()
+	var last time.Time
+	eventually(t, 20*time.Second, what, func() bool {
+		if h.T.Info() == nil && time.Since(last) > time.Second {
+			last = time.Now()
+			if _, err := e.AddTrustedPeerEngine(h.T.InfoHash(), seed); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return h.T.Info() != nil
+	})
 }

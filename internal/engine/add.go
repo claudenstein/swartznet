@@ -43,6 +43,7 @@ func (e *Engine) AddMagnet(uri string) (*Handle, error) {
 	if !existed {
 		e.persistAdd(h, "magnet", uri, "")
 		go e.upgradeMagnetSession(h)
+		go e.retryHints(h, uri)
 	}
 	return h, nil
 }

@@ -87,6 +87,7 @@ func (e *Engine) restoreEntry(ent sessionEntry) error {
 	}
 	if ent.AddedVia != "file" && ent.AddedVia != "metainfo" {
 		go e.upgradeMagnetSession(h)
+		go e.retryHints(h, ent.MagnetURI)
 	}
 	go e.verifyOnRestore(h)
 	return nil
