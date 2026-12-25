@@ -143,7 +143,7 @@ func (e *Engine) restoreFromCopy(ent sessionEntry) (*torrent.Torrent, error) {
 			}
 			name = info.Name
 		}
-		spec.Storage = seedStorage(ent.DataPath, name)
+		spec.Storage = e.seedStorage(ent.DataPath, name)
 		t, _, err := e.client.AddTorrentSpec(spec)
 		return t, err
 	}

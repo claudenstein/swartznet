@@ -301,7 +301,7 @@ func (e *Engine) addSeedSpec(mi *metainfo.MetaInfo, raw []byte, addedVia, conten
 		return nil, fmt.Errorf("engine: build torrent spec: %w", err)
 	}
 	base, name := splitSeedRoot(contentRoot)
-	spec.Storage = seedStorage(base, name)
+	spec.Storage = e.seedStorage(base, name)
 	t, _, err := e.client.AddTorrentSpec(spec)
 	if err != nil {
 		e.mu.Unlock()
@@ -372,13 +372,14 @@ func splitSeedRoot(root string) (dir, base string) {
 // "downloading 0%" fix). Piece completion is in-memory on purpose: never
 // drop a completion DB into the user's source directory; VerifyData
 // repopulates it.
-func seedStorage(baseDir, contentName string) storage.ClientImpl {
+func (e *Engine) seedStorage(baseDir, contentName string) storage.ClientImpl {
 	return storage.NewFileOpts(storage.NewFileClientOpts{
 		ClientBaseDir: baseDir,
 		FilePathMaker: func(o storage.FilePathMakerOpts) string {
 			return filepath.Join(append([]string{contentName}, o.File.BestPath()...)...)
 		},
 		PieceCompletion: storage.NewMapPieceCompletion(),
+		Logger:          storageLogger(e.log),
 	})
 }
 

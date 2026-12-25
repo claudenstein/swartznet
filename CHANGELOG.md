@@ -7,7 +7,16 @@ format follows [Keep a Changelog][kac]; the project follows
 [kac]: https://keepachangelog.com/en/1.1.0/
 [semver]: https://semver.org/spec/v2.0.0.html
 
-## Unreleased
+## v0.10.0 — 2026-12-25 (preview release)
+
+Pre-1.0 preview. In short:
+
+- **New look** for the desktop app and the web UI, with per-file priorities and search results you can download from their card.
+- **Search reaches other people's torrents**: DHT search asks the publishers your peers announce, nodes find each other through rendezvous swarms, and finished downloads stay searchable.
+- **Private torrents stay private**, and many limits against hostile peers.
+- **Windows and macOS** now run the whole test suite; several Windows-only failures are fixed.
+
+After updating: torrents indexed by an older version have no recorded privacy, so they are withheld from other peers until you settle them with `swartznet index unmarked`. Local search still finds them. No trusted publisher keys ship with the program.
 
 ### Added
 
@@ -21,6 +30,7 @@ format follows [Keep a Changelog][kac]; the project follows
 
 ### Fixed — follow-up to the full review (2026-12-23)
 
+- The log no longer warns "error flushing file before promotion" about files that are already complete and in place. Real flush errors are still shown.
 - Record sync: a sync could be closed as complete while its last records were still being sent.
 - With an automatic port (`--port 0`), startup on Windows could fail when the chosen TCP port was reserved for UDP. Another port is now tried.
 - A magnet could stall when reconnecting to its only peer failed once. The reconnection is now retried for about 30 seconds.

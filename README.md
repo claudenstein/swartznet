@@ -16,7 +16,7 @@ SwartzNet behaves like any other BitTorrent client on the wire — a vanilla pee
 - **Three frontends, one daemon.** CLI for scripting, browser-based web UI at `http://localhost:7654/`, and a native cross-platform desktop GUI — all running against the same engine, index, and config.
 - **Distributed keyword search, no new network.** Two peers that speak the `sn_search` BEP-10 extension can query each other's indexes over the same TCP connection they're already using for BitTorrent. Keyword → infohash pointers published on the existing mainline DHT via BEP-44 mutable items.
 - **Spam resistance built in.** A persistent Bloom filter of known-good infohashes (auto-populated by successful downloads), a Bayesian-smoothed per-publisher reputation tracker, and a targeted "flag this is spam" gesture that demotes only the indexers responsible for the flagged hit.
-- **Full torrent-client features.** Create new `.torrent` files, select which files in a multi-file torrent to actually download, cap upload/download bandwidth, cap concurrent active downloads, per-torrent indexing opt-out, system-tray operation on Linux / macOS / Windows.
+- **Full torrent-client features.** Create new `.torrent` files, select which files in a multi-file torrent to actually download, cap upload/download bandwidth, cap concurrent active downloads, per-torrent indexing opt-out.
 - **Fully backwards compatible.** No new reserved bit, no new DHT verb, no new UDP port. A vanilla client sees a regular peer speaking BEP-3/5/9/10/44.
 
 ---
@@ -31,14 +31,14 @@ Head to the [latest release](https://github.com/claudenstein/swartznet/releases/
 |---|---|---|
 | Linux x86_64 | `swartznet-vX.Y.Z-linux-amd64` | `swartznet-gui-vX.Y.Z-linux-amd64` |
 | Linux ARM64 | `swartznet-vX.Y.Z-linux-arm64` | (build from source) |
-| macOS Intel | `swartznet-vX.Y.Z-darwin-amd64` | (build from source) |
-| macOS Apple Silicon | `swartznet-vX.Y.Z-darwin-arm64` | (build from source) |
-| Windows x86_64 | `swartznet-vX.Y.Z-windows-amd64.exe` | (build from source) |
+| macOS Intel | `swartznet-vX.Y.Z-darwin-amd64` | `swartznet-gui-vX.Y.Z-darwin-amd64` |
+| macOS Apple Silicon | `swartznet-vX.Y.Z-darwin-arm64` | `swartznet-gui-vX.Y.Z-darwin-arm64` |
+| Windows x86_64 | `swartznet-vX.Y.Z-windows-amd64.exe` | `swartznet-gui-vX.Y.Z-windows-amd64.exe` |
 
 Verify the download with the `SHA256SUMS` file attached to the release:
 
 ```bash
-sha256sum -c SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
 ```
 
 Then `chmod +x swartznet-*` on Unix-likes and move it somewhere on your `$PATH`.
